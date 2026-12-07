@@ -1,0 +1,67 @@
+import sys
+
+import streamlit as st
+from dotenv import load_dotenv
+
+from shared.config import PROJECT_DIR
+
+
+if sys.version_info[:2] != (3, 14):
+    raise RuntimeError("This project requires Python 3.14.")
+
+load_dotenv(PROJECT_DIR / ".env", override=True)
+
+st.set_page_config(page_title="Va Banque Trivia Prep", page_icon="🧠", layout="wide")
+
+page = st.navigation(
+    {
+        "Functionalities": [
+            st.Page("pages/paintings_world.py", title="Paintings (World)"),
+            st.Page("pages/paintings_poland.py", title="Paintings (Poland)"),
+            st.Page("pages/polish_kings.py", title="Polish Kings", default=True),
+            st.Page("pages/chemical_elements_table.py", title="Chemical Elements Table"),
+            st.Page("pages/united_states_of_america.py", title="United States of America"),
+            st.Page("pages/dates_in_polish_history.py", title="Dates in Polish History"),
+            st.Page("pages/around_the_world_map.py", title="Around the World Map"),
+            st.Page(
+                "pages/day_in_calendar_in_polish_history.py",
+                title="Day in Calendar in Polish History",
+            ),
+            st.Page("pages/ii_world_war.py", title="II World War"),
+            st.Page("pages/which_book_poland.py", title="Which book is that? (Poland)"),
+            st.Page("pages/which_book_world.py", title="Which book is that? (World)"),
+            st.Page("pages/music_trivia.py", title="Music Trivia"),
+        ]
+    },
+    position="sidebar",
+)
+
+st.markdown(
+    """
+    <style>
+    [data-testid="stSidebar"] .stButton button {
+        width: 100%;
+        border-radius: 12px;
+        text-align: left;
+    }
+    .stButton button[kind="primary"] {
+        background-color: #35c76f;
+        border: 3px solid #111111;
+        color: #111111;
+        font-weight: 700;
+    }
+    .stButton button[kind="primary"]:hover {
+        background-color: #2fb665;
+        border-color: #111111;
+        color: #111111;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+with st.sidebar:
+    st.title("Va Banque Trivia Prep")
+    st.caption("Practice and study one topic at a time.")
+
+page.run()
