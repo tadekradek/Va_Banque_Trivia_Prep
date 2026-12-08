@@ -1,7 +1,8 @@
+from collections.abc import Iterable
 from typing import TypedDict
 
 from openai import OpenAI
-from openai.types.responses import Response, ResponseInputParam
+from openai.types.responses import Response, ResponseInputParam, ToolParam
 
 
 def create_response(
@@ -11,12 +12,22 @@ def create_response(
     instructions: str,
     input: ResponseInputParam,
     max_output_tokens: int,
+    tools: Iterable[ToolParam] | None = None,
 ) -> Response:
-    return OpenAI(api_key=api_key).responses.create(
+    client = OpenAI(api_key=api_key)
+    if tools is None:
+        return client.responses.create(
+            model=model,
+            instructions=instructions,
+            input=input,
+            max_output_tokens=max_output_tokens,
+        )
+    return client.responses.create(
         model=model,
         instructions=instructions,
         input=input,
         max_output_tokens=max_output_tokens,
+        tools=tools,
     )
 
 
@@ -26,6 +37,37 @@ class ResponseStatistics(TypedDict):
     reasoning_tokens: int | None
     input_tokens: int | None
     output_tokens: int | None
+
+
+class ResponseCitation(TypedDict):
+    title: str
+    url: str
+
+
+def response_citations(response: Response) -> list[ResponseCitation]:
+    citations: list[ResponseCitation] = []
+    seen_urls: set[str] = set()
+    for output_item in response.output:
+        for content in getattr(output_item, "content", []):
+            for annotation in getattr(content, "annotations", []):
+                if getattr(annotation, "type", None) != "url_citation":
+                    continue
+                url = getattr(annotation, "url", None)
+                if (
+                    not isinstance(url, str)
+                    or not url.startswith(("https://", "http://"))
+                    or url in seen_urls
+                ):
+                    continue
+                seen_urls.add(url)
+                title = getattr(annotation, "title", None)
+                citations.append(
+                    {
+                        "title": title if isinstance(title, str) and title else url,
+                        "url": url,
+                    }
+                )
+    return citations
 
 
 def response_statistics(response: object) -> ResponseStatistics:

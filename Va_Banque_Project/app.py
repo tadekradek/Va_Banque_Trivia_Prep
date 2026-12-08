@@ -10,15 +10,20 @@ if sys.version_info[:2] != (3, 14):
     raise RuntimeError("This project requires Python 3.14.")
 
 load_dotenv(PROJECT_DIR / ".env", override=True)
+load_dotenv(PROJECT_DIR.parent / ".env", override=True)
 
 st.set_page_config(page_title="Va Banque Trivia Prep", page_icon="🧠", layout="wide")
 
 page = st.navigation(
     {
         "Functionalities": [
-            st.Page("pages/paintings_world.py", title="Paintings (World)"),
+            st.Page(
+                "pages/paintings_world.py",
+                title="Paintings (World)",
+                default=True,
+            ),
             st.Page("pages/paintings_poland.py", title="Paintings (Poland)"),
-            st.Page("pages/polish_kings.py", title="Polish Kings", default=True),
+            st.Page("pages/polish_kings.py", title="Polish Kings"),
             st.Page("pages/chemical_elements_table.py", title="Chemical Elements Table"),
             st.Page("pages/united_states_of_america.py", title="United States of America"),
             st.Page("pages/dates_in_polish_history.py", title="Dates in Polish History"),

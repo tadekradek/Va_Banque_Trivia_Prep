@@ -1,4 +1,4 @@
-from components.placeholder import render_placeholder
+from features.paintings_world.ui import render
 
 
-render_placeholder("Paintings (World)")
+render()

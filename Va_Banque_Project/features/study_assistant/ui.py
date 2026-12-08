@@ -4,17 +4,21 @@ import streamlit as st
 from openai import APIError
 
 from features.study_assistant.context import MAX_MESSAGE_CHARS, build_context
+from shared.chatbot_instructions import load_chatbot_instructions
 from services.ai import create_response, response_statistics
 from shared.config import DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MODEL, MODEL_OPTIONS
 
 
-DEFAULT_INSTRUCTIONS = (
-    "You are a trivia study assistant. Answer clearly and concisely. "
-    "If you are uncertain, say so; do not invent facts or sources."
-)
+_INSTRUCTIONS_FILE = "study_assistant_chat_1.txt"
 
 
 def render() -> None:
+    try:
+        default_instructions = load_chatbot_instructions(_INSTRUCTIONS_FILE)
+    except (OSError, ValueError) as error:
+        st.error(f"Could not load chatbot instructions: {error}")
+        return
+
     st.title("Study Assistant")
     st.caption(
         "Ask about a trivia topic. Answers may be wrong; verify important facts."
@@ -38,7 +42,7 @@ def render() -> None:
         )
         instructions = st.text_area(
             "Instructions",
-            value=DEFAULT_INSTRUCTIONS,
+            value=default_instructions,
             max_chars=4000,
             key="study_assistant_instructions",
         )
