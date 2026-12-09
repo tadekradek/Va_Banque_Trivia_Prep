@@ -13,8 +13,9 @@ from features.paintings_world.upload import (
     add_painting,
 )
 from features.paintings_world.ui import (
-    _build_upload_chat_request_input,
-    _extract_upload_field_updates,
+    _build_upload_prompt,
+    _build_upload_prompt_link,
+    _parse_upload_response,
 )
 
 
@@ -143,28 +144,68 @@ def test_invalid_image_is_rejected_without_writing(upload_paths):
     workbook.close()
 
 
-def test_upload_chat_field_list_maps_to_form_inputs():
-    answer = (
-        "Znalazłem podstawowe informacje.\n"
-        'PAINTING_FIELDS_JSON: ["Tytuł", "Title", "Artist", "Style", "", "1900"]'
+def test_upload_prompt_asks_for_image_identification_and_keeps_instructions():
+    prompt = _build_upload_prompt(
+        "Search reliable sources.\n"
+        "Categories:\n{available_categories}\n"
+        "Subcategories:\n{subcategory_examples}\n"
+        "Return exactly one list.",
+        "Pocałunek Judasza",
+        ("Renesans", "Barok"),
+        ("Malarstwo religijne", "Portret"),
     )
 
-    assert _extract_upload_field_updates(answer) == {
-        "paintings_world_upload_polish_title": "Tytuł",
-        "paintings_world_upload_english_title": "Title",
-        "paintings_world_upload_artist": "Artist",
-        "paintings_world_upload_category": "Style",
-        "paintings_world_upload_year": "1900",
-    }
+    assert 'User-provided painting title: "Pocałunek Judasza"' in prompt
+    assert "Use it as an identification clue" in prompt
+    assert "Identify the painting shown in the attached image" in prompt
+    assert "Polish title, English title" in prompt
+    assert "Search reliable sources." in prompt
+    assert "- Renesans\n- Barok" in prompt
+    assert "- Malarstwo religijne\n- Portret" in prompt
 
 
-def test_upload_chat_rejects_malformed_field_list():
-    assert _extract_upload_field_updates(
-        'PAINTING_FIELDS_JSON: ["only one field"]'
-    ) is None
+def test_upload_prompt_can_identify_painting_without_supplied_title():
+    prompt = _build_upload_prompt("Use reliable sources.", "", (), ())
+
+    assert "User-provided painting title:" not in prompt
+    assert "Identify the painting shown in the attached image" in prompt
 
 
-def test_upload_chat_request_contains_current_question_without_history():
-    assert _build_upload_chat_request_input("Find the title") == [
-        {"role": "user", "content": "Find the title"},
-    ]
+def test_upload_response_parses_six_string_fields():
+    response = (
+        '["Święty Hieronim na pustyni", "Saint Jerome in the Wilderness", '
+        '"Leonardo da Vinci", "Malarstwo religijne", '
+        '"Święty pokutujący na pustyni", "około 1480–1483"]'
+    )
+
+    assert _parse_upload_response(response) == (
+        "Święty Hieronim na pustyni",
+        "Saint Jerome in the Wilderness",
+        "Leonardo da Vinci",
+        "Malarstwo religijne",
+        "Święty pokutujący na pustyni",
+        "około 1480–1483",
+    )
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        "not a list",
+        '["only one field"]',
+        '["", "", "", "", "", 1480]',
+        '("not", "a", "list", "of", "six", "strings")',
+    ],
+)
+def test_upload_response_rejects_invalid_format(response):
+    with pytest.raises(ValueError):
+        _parse_upload_response(response)
+
+
+def test_upload_prompt_link_copies_prompt_and_opens_chatgpt():
+    link = _build_upload_prompt_link("Find <title> & artist")
+
+    assert 'href="https://chatgpt.com/"' in link
+    assert "Copy text to clipboard and check it in chat" in link
+    assert "Find &lt;title&gt; &amp; artist" in link
+    assert "navigator.clipboard.writeText(link.dataset.prompt)" in link

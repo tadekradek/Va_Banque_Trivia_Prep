@@ -1,8 +1,11 @@
+import ast
 import base64
 import hashlib
+from html import escape as escape_html
 from io import BytesIO
 import json
 import os
+import random
 import time
 import zipfile
 from pathlib import Path
@@ -11,7 +14,6 @@ from xml.etree import ElementTree
 import streamlit as st
 from dotenv import load_dotenv
 from openai import APIError
-from openai.types.responses import ResponseInputParam, ToolParam
 from PIL import Image, ImageOps
 
 from features.paintings_world.data import (
@@ -47,7 +49,7 @@ from features.paintings_world.upload import (
 )
 from features.study_assistant.context import MAX_MESSAGE_CHARS, build_context
 from shared.chatbot_instructions import load_chatbot_instructions
-from services.ai import create_response, response_citations, response_statistics
+from services.ai import create_response, response_statistics
 from shared.config import (
     DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_MODEL,
@@ -62,7 +64,7 @@ _QUIZ_REVEALED_INSTRUCTIONS_FILE = (
 )
 _LEARN_INSTRUCTIONS_FILE = "paintings_world_learn_tab_chat_1.txt"
 _UPLOAD_INSTRUCTIONS_FILE = "paintings_world_upload_database_tab_chat_1.txt"
-_UPLOAD_CHAT_FIELD_KEYS = (
+_UPLOAD_FIELD_KEYS = (
     "paintings_world_upload_polish_title",
     "paintings_world_upload_english_title",
     "paintings_world_upload_artist",
@@ -842,183 +844,249 @@ def _clear_painting_data_caches() -> None:
     _load_display_image.clear()
 
 
-def _extract_upload_field_updates(answer: str) -> dict[str, str] | None:
-    marker = "PAINTING_FIELDS_JSON:"
-    marker_position = answer.rfind(marker)
-    if marker_position < 0:
-        return None
+def _build_upload_prompt(
+    instructions: str,
+    painting_title: str,
+    categories: tuple[str, ...],
+    subcategory_examples: tuple[str, ...],
+) -> str:
+    title = painting_title.strip()
+    title_context = (
+        f"User-provided painting title: {json.dumps(title, ensure_ascii=False)}\n"
+        "Use it as an identification clue and verify it against the attached "
+        "image and reliable sources.\n\n"
+        if title
+        else ""
+    )
+    category_list = "\n".join(f"- {category}" for category in categories)
+    subcategory_list = "\n".join(
+        f"- {subcategory}" for subcategory in subcategory_examples
+    )
+    instructions = (
+        instructions.replace(
+            "{available_categories}",
+            category_list or "- No categories are currently available.",
+        )
+        .replace(
+            "{subcategory_examples}",
+            subcategory_list or "- No subcategories are currently available.",
+        )
+    )
+    return (
+        f"{title_context}"
+        "Identify the painting shown in the attached image and find all six "
+        "database fields: Polish title, English title actually used by "
+        "reliable English-language sources, artist, broad category, detailed "
+        "subcategory, and year painted.\n\n"
+        f"{instructions.strip()}"
+    )
 
-    payload = answer[marker_position + len(marker) :].strip()
+
+def _load_upload_taxonomy() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    paintings = load_paintings()
+    categories = tuple(
+        sorted(
+            {
+                painting.category.strip()
+                for painting in paintings
+                if painting.category.strip()
+            },
+            key=str.casefold,
+        )
+    )
+    subcategories = tuple(
+        sorted(
+            {
+                value.strip()
+                for painting in paintings
+                for label, value in painting.details
+                if (
+                    "subcategory" in label.casefold()
+                    or "podgrup" in label.casefold()
+                )
+                and value.strip()
+            },
+            key=str.casefold,
+        )
+    )
+    return categories, subcategories
+
+
+def _parse_upload_response(response: str) -> tuple[str, ...]:
     try:
-        field_values = json.loads(payload)
-    except json.JSONDecodeError:
+        values = ast.literal_eval(response)
+    except (SyntaxError, ValueError) as error:
+        raise ValueError(
+            "The response is not a valid Python list. Paste only a list of "
+            "six quoted strings in the required order."
+        ) from error
+
+    if not isinstance(values, list):
+        raise ValueError("The response must be a Python list.")
+    if len(values) != len(_UPLOAD_FIELD_KEYS):
+        raise ValueError(
+            "The list must contain exactly six strings: Polish title, English "
+            "title, artist, category, subcategory, and year painted."
+        )
+    if any(not isinstance(value, str) for value in values):
+        raise ValueError("Every item in the list must be a string.")
+    return tuple(value.strip() for value in values)
+
+
+def _prepare_upload_response(image_key: str) -> str | None:
+    stage_key = f"paintings_world_upload_stage_{image_key}"
+    if st.session_state.get(stage_key) != "response":
         return None
-    if (
-        not isinstance(field_values, list)
-        or len(field_values) != len(_UPLOAD_CHAT_FIELD_KEYS)
-        or any(not isinstance(value, str) for value in field_values)
-    ):
+
+    response_key = f"paintings_world_upload_response_{image_key}"
+    response = st.session_state.get(response_key, "").strip()
+    if not response:
         return None
-    return {
-        key: value.strip()
-        for key, value in zip(_UPLOAD_CHAT_FIELD_KEYS, field_values)
-        if value.strip()
-    }
+
+    try:
+        field_values = _parse_upload_response(response)
+    except ValueError as error:
+        return str(error)
+
+    processed_key = f"{response_key}_processed"
+    if st.session_state.get(processed_key) != response:
+        for key, value in zip(_UPLOAD_FIELD_KEYS, field_values):
+            st.session_state[key] = value
+        st.session_state[processed_key] = response
+    return None
 
 
-def _build_upload_chat_request_input(
-    question: str,
-) -> ResponseInputParam:
-    return [{"role": "user", "content": question}]
+def _build_upload_prompt_link(prompt: str) -> str:
+    escaped_prompt = escape_html(prompt, quote=True)
+    return f"""
+<a
+    href="https://chatgpt.com/"
+    target="_blank"
+    rel="noopener noreferrer"
+    data-prompt="{escaped_prompt}"
+    id="paintings-world-copy-and-chat"
+    style="display:inline-block;padding:0.6rem 1rem;border-radius:0.5rem;
+           background:#ff4b4b;color:white;text-decoration:none;font-weight:600;"
+>Copy text to clipboard and check it in chat</a>
+<span id="paintings-world-copy-status" role="status" style="margin-left:0.75rem;"></span>
+<script>
+const link = document.getElementById("paintings-world-copy-and-chat");
+const status = document.getElementById("paintings-world-copy-status");
+link.addEventListener("click", async () => {{
+    try {{
+        if (navigator.clipboard && window.isSecureContext) {{
+            await navigator.clipboard.writeText(link.dataset.prompt);
+        }} else {{
+            const textarea = document.createElement("textarea");
+            textarea.value = link.dataset.prompt;
+            textarea.style.position = "fixed";
+            textarea.style.opacity = "0";
+            document.body.appendChild(textarea);
+            textarea.select();
+            const copied = document.execCommand("copy");
+            textarea.remove();
+            if (!copied) {{
+                throw new Error("Clipboard copy was rejected.");
+            }}
+        }}
+        status.textContent = "Prompt copied to clipboard.";
+    }} catch (error) {{
+        status.textContent = "Copy failed. Copy the prompt from the text box.";
+    }}
+}});
+</script>
+"""
 
 
-def _render_upload_chat(image_bytes: bytes) -> None:
+def _render_upload_prompt(
+    image_bytes: bytes,
+    categories: tuple[str, ...],
+    subcategories: tuple[str, ...],
+    response_error: str | None,
+) -> None:
     image_key = hashlib.sha256(image_bytes).hexdigest()[:16]
-    conversation_key = f"upload_{image_key}"
-    all_conversations = st.session_state.setdefault(
-        "paintings_world_upload_chat",
-        {},
-    )
-    messages = all_conversations.setdefault(conversation_key, [])
+    stage_key = f"paintings_world_upload_stage_{image_key}"
+    stage = st.session_state.setdefault(stage_key, "prompt")
+    response_key = f"paintings_world_upload_response_{image_key}"
 
-    st.subheader("Asystent do uzupełniania bazy danych")
-    with st.expander("Chat settings", expanded=False):
-        model = st.selectbox(
-            "OpenAI model",
-            MODEL_OPTIONS,
-            index=MODEL_OPTIONS.index(DEFAULT_MODEL),
-            key="paintings_world_upload_model",
+    if stage == "response":
+        st.subheader("Paste ChatGPT response")
+        st.caption(
+            "Paste only the Python list returned by ChatGPT. A valid list "
+            "will fill the painting fields below."
         )
-        max_tokens = st.number_input(
-            "Maximum output tokens",
-            min_value=100,
-            max_value=4000,
-            value=DEFAULT_MAX_OUTPUT_TOKENS,
-            step=100,
-            key="paintings_world_upload_max_tokens",
+        response = st.text_area(
+            "ChatGPT response",
+            height=180,
+            key=response_key,
         )
-
-    with st.container(key="paintings_world_upload_chat_controls"):
+        if response_error:
+            st.error(response_error)
+        elif response.strip():
+            st.success("Response accepted; the painting fields are populated.")
         if st.button(
-            "Clear conversation",
-            key=f"paintings_world_upload_clear_chat_{image_key}",
+            "Check in chat again",
+            key=f"paintings_world_upload_check_again_{image_key}",
         ):
-            all_conversations[conversation_key] = []
+            st.session_state[stage_key] = "chat"
             st.rerun()
+        return
 
-    for message_index, message in enumerate(messages):
-        with st.chat_message(message["role"]):
-            st.write(message["content"])
-            usage = message.get("usage")
-            if usage:
-                input_tokens = usage["input_tokens"]
-                output_tokens = usage["output_tokens"]
-                st.caption(
-                    "Tokens used · "
-                    f"input: {input_tokens if input_tokens is not None else 'unavailable'} · "
-                    f"output: {output_tokens if output_tokens is not None else 'unavailable'}"
-                )
-            citations = message.get("citations", [])
-            if citations:
-                st.caption("Źródła:")
-                for citation_index, citation in enumerate(citations):
-                    st.link_button(
-                        citation["title"],
-                        citation["url"],
-                        key=(
-                            f"paintings_world_upload_source_{image_key}_"
-                            f"{message_index}_{citation_index}"
-                        ),
-                        use_container_width=False,
-                    )
-            if message.get("field_update_error"):
-                st.warning(
-                    "The answer did not include a valid field list, so the "
-                    "text boxes were not updated."
-                )
-
-    question = st.chat_input(
-        "Podaj tytuł obrazu, żeby znaleźć informacje do podania w bazie danych",
-        key=f"paintings_world_upload_chat_input_{image_key}",
-        max_chars=MAX_MESSAGE_CHARS,
+    st.subheader("Prompt for ChatGPT")
+    st.caption("Attach this image in ChatGPT, then paste the prompt below.")
+    painting_title = st.text_input(
+        "Painting title",
+        help="Enter a known title to guide identification; leave blank if unknown.",
+        key=f"paintings_world_upload_title_{image_key}",
     )
-    if not question:
-        return
-    question = question.strip()
-    if not question:
-        st.error("Enter a question.")
-        return
-
-    load_dotenv(PROJECT_DIR.parent / ".env", override=True)
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
-    if not api_key:
-        st.error("OPENAI_API_KEY is missing. Add it to the repository .env file.")
-        return
-
     try:
         instructions = load_chatbot_instructions(_UPLOAD_INSTRUCTIONS_FILE)
     except (OSError, ValueError) as error:
         st.error(f"Could not load chatbot instructions: {error}")
         return
-    web_search_tools: list[ToolParam] = [
-        {"type": "web_search", "search_context_size": "low"}
-    ]
-    with st.spinner("Contacting OpenAI..."):
-        try:
-            response = create_response(
-                api_key=api_key,
-                model=model,
-                instructions=instructions,
-                input=_build_upload_chat_request_input(question),
-                max_output_tokens=int(max_tokens),
-                tools=web_search_tools,
-            )
-        except APIError as error:
-            st.error(f"OpenAI request failed: {error}")
-            return
 
-    stats = response_statistics(response)
-    if stats["status"] != "completed":
-        st.error(
-            f"OpenAI response was not completed: {stats['status']}; "
-            f"reason: {stats['incomplete_reason'] or 'unavailable'}."
+    sample_key = f"paintings_world_upload_subcategories_{image_key}"
+    if sample_key not in st.session_state:
+        st.session_state[sample_key] = tuple(
+            random.sample(subcategories, min(20, len(subcategories)))
         )
-        return
-    answer = response.output_text.strip()
-    if not answer:
-        st.error("OpenAI returned no text. Try another question or token limit.")
-        return
-
-    field_updates = _extract_upload_field_updates(answer)
-    if field_updates:
-        pending_updates = st.session_state.setdefault(
-            "paintings_world_upload_pending_field_updates",
-            {},
-        )
-        pending_updates.update(field_updates)
-    messages.extend(
-        [
-            {"role": "user", "content": question},
-            {
-                "role": "assistant",
-                "content": answer,
-                "usage": stats,
-                "citations": response_citations(response),
-                "field_update_error": field_updates is None,
-            },
-        ]
+    subcategory_examples = st.session_state[sample_key]
+    taxonomy_key = hashlib.sha256(
+        "\0".join((*categories, *subcategory_examples)).encode("utf-8")
+    ).hexdigest()[:16]
+    title_key = hashlib.sha256(painting_title.strip().encode("utf-8")).hexdigest()[:16]
+    prompt = st.text_area(
+        "Edit the prompt before opening ChatGPT",
+        value=_build_upload_prompt(
+            instructions,
+            painting_title,
+            categories,
+            subcategory_examples,
+        ),
+        height=320,
+        key=(
+            f"paintings_world_upload_prompt_{image_key}_"
+            f"{taxonomy_key}_{title_key}"
+        ),
     )
-    st.rerun()
+    if stage == "prompt":
+        if st.button(
+            "Continue to ChatGPT",
+            key=f"paintings_world_upload_continue_{image_key}",
+        ):
+            st.session_state[stage_key] = "chat"
+            st.rerun()
+    else:
+        st.components.v1.html(_build_upload_prompt_link(prompt), height=64)
+        if st.button(
+            "I have a response",
+            key=f"paintings_world_upload_response_ready_{image_key}",
+        ):
+            st.session_state[stage_key] = "response"
+            st.rerun()
 
 
 def _render_upload_tab() -> None:
-    pending_field_updates = st.session_state.pop(
-        "paintings_world_upload_pending_field_updates",
-        {},
-    )
-    for key, value in pending_field_updates.items():
-        st.session_state[key] = value
-
     st.subheader("Add a painting")
     st.caption("Supported image formats: JPG, PNG, and WEBP.")
     uploaded_file = st.file_uploader(
@@ -1035,6 +1103,21 @@ def _render_upload_tab() -> None:
             st.error(f"Could not use this image: {error}")
         else:
             image_is_valid = True
+
+    if image_is_valid:
+        image_key = hashlib.sha256(image_bytes).hexdigest()[:16]
+        try:
+            categories, subcategories = _load_upload_taxonomy()
+        except (OSError, ValueError) as error:
+            st.error(f"Could not load painting categories: {error}")
+        else:
+            response_error = _prepare_upload_response(image_key)
+            _render_upload_prompt(
+                image_bytes,
+                categories,
+                subcategories,
+                response_error,
+            )
 
     left_column, right_column = st.columns(2)
     with left_column:
@@ -1107,9 +1190,6 @@ def _render_upload_tab() -> None:
     )
     if success_id is not None:
         st.success(f"Painting added successfully.")
-
-    if image_is_valid:
-        _render_upload_chat(image_bytes)
 
     pending = st.session_state.get("paintings_world_pending_upload")
     if pending is None:

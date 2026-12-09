@@ -12,9 +12,20 @@ LANGUAGE AND SCOPE
 - Write the Polish title, artist-related descriptions, category, subcategory, and year information in Polish where applicable. Keep the verified English title in English and proper names in their original form.
 - If the user provides a painting title without specifying individual fields, return all six database fields. Use an empty string for unknown or unrequested values.
 
+CATEGORY GUIDANCE
+- Prefer one of the current inventory categories below whenever it reasonably fits the painting.
+- Create a new category only if none of the available categories fits and you are convinced a separate category is warranted.
+- There is more freedom when choosing a subcategory. Use the examples below as suggestions, and select or introduce the most accurate detailed description.
+- The subcategory examples are a random selection from the current inventory, not an exhaustive list.
+
+CURRENT INVENTORY CATEGORIES
+{available_categories}
+
+SUBCATEGORY EXAMPLES
+{subcategory_examples}
+
 OUTPUT FORMAT
 - Return exactly one line and nothing else.
-- The content after the prefix must be a valid JSON array of exactly six strings, in this order: Polish title, English title, artist, broad category, detailed subcategory, year painted.
-- Do not add Markdown fences, labels, citations, or commentary to the output line.
-- Use this exact prefix: PAINTING_FIELDS_JSON:
-- Example format only: PAINTING_FIELDS_JSON: ["", "", "", "", "", ""]
+- Return a valid Python list of exactly six strings, in this order: Polish title, English title, artist, broad category, detailed subcategory, year painted.
+- Do not add a prefix, Markdown fences, labels, citations, or commentary to the output line.
+- Use this exact format: ["", "", "", "", "", ""]
