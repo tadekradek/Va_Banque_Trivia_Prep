@@ -48,6 +48,8 @@ def test_create_response_passes_explicit_configuration(monkeypatch):
         "instructions": "Study",
         "input": "Question",
         "max_output_tokens": 500,
+        "reasoning": {"effort": "low"},
+        "text": {"verbosity": "low"},
     }
 
 

@@ -177,8 +177,25 @@ def load_paintings() -> tuple[Painting, ...]:
 def load_painting_images() -> dict[str, Path]:
     if not IMAGES_DIRECTORY.is_dir():
         raise ValueError(f"Painting image folder not found: {IMAGES_DIRECTORY}")
+    image_paths_by_id: dict[str, list[Path]] = {}
+    for image_path in IMAGES_DIRECTORY.iterdir():
+        if image_path.is_file() and image_path.suffix.lower() in _IMAGE_EXTENSIONS:
+            image_paths_by_id.setdefault(image_path.stem, []).append(image_path)
     return {
-        image_path.stem: image_path
-        for image_path in IMAGES_DIRECTORY.iterdir()
-        if image_path.is_file() and image_path.suffix.lower() in _IMAGE_EXTENSIONS
+        painting_id: preferred_painting_image_path(image_paths)
+        for painting_id, image_paths in image_paths_by_id.items()
     }
+
+
+def preferred_painting_image_path(image_paths: tuple[Path, ...] | list[Path]) -> Path:
+    """Choose the largest file as canonical when an ID has duplicate images."""
+    if not image_paths:
+        raise ValueError("At least one painting image path is required.")
+    return max(
+        image_paths,
+        key=lambda image_path: (
+            image_path.stat().st_size,
+            image_path.suffix.casefold() == ".jpg",
+            image_path.name.casefold(),
+        ),
+    )

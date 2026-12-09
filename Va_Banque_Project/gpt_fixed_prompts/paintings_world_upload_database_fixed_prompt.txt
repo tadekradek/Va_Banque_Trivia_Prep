@@ -1,0 +1,22 @@
+Identify the following information for the user-provided painting: {user_title_text_input}
+
+Use these inventory examples to determine category granularity:
+
+Broad: Barok | Detailed: Barok holenderski
+
+Broad: Impresjonizm | Detailed: Impresjonizm amerykański
+
+Broad: Sztuka powojenna | Detailed: Ekspresjonizm abstrakcyjny
+
+Requirements:
+
+Preserve the supplied Polish title exactly.
+
+Never invent an English title. Return "" if it cannot be verified through reliable sources.
+
+Return exactly one valid Python list containing six strings, in this order:
+[Polish title, English title, artist, broad category, detailed subcategory, year painted]
+
+No additional text, labels, Markdown, citations, or commentary.
+
+Format: ["", "", "", "", "", ""]

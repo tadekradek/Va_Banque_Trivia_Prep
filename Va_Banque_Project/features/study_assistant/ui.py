@@ -5,8 +5,8 @@ from openai import APIError
 
 from features.study_assistant.context import MAX_MESSAGE_CHARS, build_context
 from shared.chatbot_instructions import load_chatbot_instructions
+from shared.openai_ui import render_openai_settings, render_token_usage
 from services.ai import create_response, response_statistics
-from shared.config import DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MODEL, MODEL_OPTIONS
 
 
 _INSTRUCTIONS_FILE = "study_assistant_chat_1.txt"
@@ -25,50 +25,50 @@ def render() -> None:
     )
     st.session_state.setdefault("study_assistant_messages", [])
 
-    with st.expander("Model and instructions"):
-        model = st.selectbox(
-            "OpenAI model",
-            MODEL_OPTIONS,
-            index=MODEL_OPTIONS.index(DEFAULT_MODEL),
-            key="study_assistant_model",
-        )
-        max_tokens = st.number_input(
-            "Maximum output tokens",
-            min_value=100,
-            max_value=4000,
-            value=DEFAULT_MAX_OUTPUT_TOKENS,
-            step=100,
-            key="study_assistant_max_tokens",
-        )
-        instructions = st.text_area(
-            "Instructions",
-            value=default_instructions,
-            max_chars=4000,
-            key="study_assistant_instructions",
-        )
+    def render_chat(max_tokens: int) -> str | None:
         st.caption(
-            "Your question, instructions, and up to 20 recent chat messages are "
-            "sent to OpenAI. Do not enter sensitive information."
+            "Your question, instructions, model context, and up to 20 recent chat "
+            "messages are sent to OpenAI. Do not enter sensitive information."
         )
+        history = st.session_state["study_assistant_messages"]
+        for message in history:
+            with st.chat_message(message["role"]):
+                st.write(message["content"])
 
-    if st.button("Clear conversation", key="study_assistant_clear"):
-        st.session_state["study_assistant_messages"] = []
-        st.session_state["study_assistant_usage"] = None
+        usage = st.session_state.get("study_assistant_usage")
+        if usage:
+            render_token_usage(
+                input_tokens=usage["input_tokens"],
+                output_tokens=usage["output_tokens"],
+                output_token_limit=usage["output_token_limit"],
+                reasoning_tokens=usage["reasoning_tokens"],
+            )
 
+        question = st.chat_input(
+            "Ask a trivia question",
+            max_chars=MAX_MESSAGE_CHARS,
+        )
+        if st.button("Clear conversation", key="study_assistant_clear"):
+            st.session_state["study_assistant_messages"] = []
+            st.session_state["study_assistant_usage"] = None
+            st.rerun()
+        return question
+
+    (
+        model,
+        max_tokens,
+        reasoning_effort,
+        verbosity,
+        instructions,
+        model_context,
+        question,
+    ) = render_openai_settings(
+        key_prefix="study_assistant",
+        default_instructions=default_instructions,
+        default_context="",
+        render_chat=render_chat,
+    )
     history = st.session_state["study_assistant_messages"]
-    for message in history:
-        with st.chat_message(message["role"]):
-            st.write(message["content"])
-
-    usage = st.session_state.get("study_assistant_usage")
-    if usage:
-        st.caption(
-            f"Status: {usage['status']} · Input tokens: {usage['input_tokens']} · "
-            f"Output tokens: {usage['output_tokens']} · "
-            f"Reasoning tokens: {usage['reasoning_tokens']}"
-        )
-
-    question = st.chat_input("Ask a trivia question", max_chars=MAX_MESSAGE_CHARS)
     if not question:
         return
     question = question.strip()
@@ -89,15 +89,30 @@ def render() -> None:
                 api_key=api_key,
                 model=model,
                 instructions=instructions.strip(),
-                input=build_context(history, question),
-                max_output_tokens=int(max_tokens),
+                input=(
+                    ([{"role": "user", "content": model_context}] if model_context.strip() else [])
+                    + build_context(history, question)
+                ),
+                max_output_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
+                verbosity=verbosity,
             )
         except APIError as error:
             st.error(f"OpenAI request failed: {error}")
             return
 
     stats = response_statistics(response)
+    st.session_state["study_assistant_usage"] = {
+        **stats,
+        "output_token_limit": max_tokens,
+    }
     if stats["status"] != "completed":
+        render_token_usage(
+            input_tokens=stats["input_tokens"],
+            output_tokens=stats["output_tokens"],
+            output_token_limit=max_tokens,
+            reasoning_tokens=stats["reasoning_tokens"],
+        )
         st.error(
             f"OpenAI response was not completed: {stats['status']}; "
             f"reason: {stats['incomplete_reason'] or 'unavailable'}."
@@ -111,5 +126,4 @@ def render() -> None:
     history.extend(
         [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
     )
-    st.session_state["study_assistant_usage"] = stats
     st.rerun()

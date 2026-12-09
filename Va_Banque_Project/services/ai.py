@@ -1,5 +1,5 @@
 from collections.abc import Iterable
-from typing import TypedDict
+from typing import Literal, TypedDict
 
 from openai import OpenAI
 from openai.types.responses import Response, ResponseInputParam, ToolParam
@@ -12,6 +12,8 @@ def create_response(
     instructions: str,
     input: ResponseInputParam,
     max_output_tokens: int,
+    reasoning_effort: Literal["low", "medium", "high"] = "low",
+    verbosity: Literal["low", "medium", "high"] = "low",
     tools: Iterable[ToolParam] | None = None,
 ) -> Response:
     client = OpenAI(api_key=api_key)
@@ -21,12 +23,16 @@ def create_response(
             instructions=instructions,
             input=input,
             max_output_tokens=max_output_tokens,
+            reasoning={"effort": reasoning_effort},
+            text={"verbosity": verbosity},
         )
     return client.responses.create(
         model=model,
         instructions=instructions,
         input=input,
         max_output_tokens=max_output_tokens,
+        reasoning={"effort": reasoning_effort},
+        text={"verbosity": verbosity},
         tools=tools,
     )
 

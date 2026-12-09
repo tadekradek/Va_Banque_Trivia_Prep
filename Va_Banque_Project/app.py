@@ -16,6 +16,9 @@ st.set_page_config(page_title="Va Banque Trivia Prep", page_icon="🧠", layout=
 
 page = st.navigation(
     {
+        "Free Chat": [
+            st.Page("pages/free_chat.py", title="Flexible GPT"),
+        ],
         "Functionalities": [
             st.Page(
                 "pages/paintings_world.py",
@@ -23,6 +26,7 @@ page = st.navigation(
                 default=True,
             ),
             st.Page("pages/paintings_poland.py", title="Paintings (Poland)"),
+            st.Page("pages/music_trivia.py", title="Music Trivia"),
             st.Page("pages/polish_kings.py", title="Polish Kings"),
             st.Page("pages/chemical_elements_table.py", title="Chemical Elements Table"),
             st.Page("pages/united_states_of_america.py", title="United States of America"),
@@ -35,7 +39,9 @@ page = st.navigation(
             st.Page("pages/ii_world_war.py", title="II World War"),
             st.Page("pages/which_book_poland.py", title="Which book is that? (Poland)"),
             st.Page("pages/which_book_world.py", title="Which book is that? (World)"),
-            st.Page("pages/music_trivia.py", title="Music Trivia"),
+            st.Page("pages/greek_mythology.py", title="Greek Mythology"),
+            st.Page("pages/opera.py", title="Opera"),
+            st.Page("pages/classical_music.py", title="Classical Music"),
         ]
     },
     position="sidebar",
@@ -44,6 +50,10 @@ page = st.navigation(
 st.markdown(
     """
     <style>
+    [data-testid="stSidebar"] {
+        width: 21.735rem !important;
+        min-width: 21.735rem !important;
+    }
     [data-testid="stSidebar"] .stButton button {
         width: 100%;
         border-radius: 12px;

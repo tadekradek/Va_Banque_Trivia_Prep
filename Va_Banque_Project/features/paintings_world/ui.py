@@ -1,11 +1,7 @@
 import ast
 import base64
-import hashlib
-from html import escape as escape_html
 from io import BytesIO
-import json
 import os
-import random
 import time
 import zipfile
 from pathlib import Path
@@ -23,10 +19,13 @@ from features.paintings_world.data import (
 )
 from features.paintings_world.history import (
     QuizHistory,
+    QuizRecord,
     advance_quiz,
     clear_quiz_history,
     delete_quiz,
     load_quiz_history,
+    quiz_statistics,
+    record_quiz_item_result,
     start_quiz,
 )
 from features.paintings_world.learning_history import (
@@ -45,17 +44,14 @@ from features.paintings_world.upload import (
     SimilarPainting,
     SimilarTitlesError,
     add_painting,
+    delete_painting,
     validate_image_upload,
 )
 from features.study_assistant.context import MAX_MESSAGE_CHARS, build_context
 from shared.chatbot_instructions import load_chatbot_instructions
+from shared.openai_ui import render_openai_settings, render_token_usage
 from services.ai import create_response, response_statistics
-from shared.config import (
-    DEFAULT_MAX_OUTPUT_TOKENS,
-    DEFAULT_MODEL,
-    MODEL_OPTIONS,
-    PROJECT_DIR,
-)
+from shared.config import DEFAULT_MAX_OUTPUT_TOKENS, PROJECT_DIR
 
 
 _QUIZ_HINT_INSTRUCTIONS_FILE = "paintings_world_quiz_tab_chat_1_hint.txt"
@@ -63,8 +59,10 @@ _QUIZ_REVEALED_INSTRUCTIONS_FILE = (
     "paintings_world_quiz_tab_chat_1_revealed.txt"
 )
 _LEARN_INSTRUCTIONS_FILE = "paintings_world_learn_tab_chat_1.txt"
-_UPLOAD_INSTRUCTIONS_FILE = "paintings_world_upload_database_tab_chat_1.txt"
-_UPLOAD_FIELD_KEYS = (
+_UPLOAD_FIXED_PROMPT_FILE = (
+    "paintings_world_upload_database_fixed_prompt.txt"
+)
+_UPLOAD_GPT_FIELD_KEYS = (
     "paintings_world_upload_polish_title",
     "paintings_world_upload_english_title",
     "paintings_world_upload_artist",
@@ -72,6 +70,12 @@ _UPLOAD_FIELD_KEYS = (
     "paintings_world_upload_subcategory",
     "paintings_world_upload_year",
 )
+_UPLOAD_GPT_PENDING_VALUES_KEY = "paintings_world_upload_gpt_pending_values"
+_UPLOAD_IMAGE_WIDGET_GENERATION_KEY = (
+    "paintings_world_upload_image_widget_generation"
+)
+_UPLOAD_RESET_PENDING_KEY = "paintings_world_upload_reset_pending"
+_UPLOAD_MAX_OUTPUT_TOKENS = 800
 _IMAGE_MAX_SIZE = (800, 600)
 _IMAGE_MIME_TYPES = {
     "BMP": "image/bmp",
@@ -131,6 +135,9 @@ _FEEDBACK_STYLE = """
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
+}
+.paintings-world-image-frame-centered {
+    justify-content: center;
 }
 [class*="st-key-paintings_world_title_answer_field"] input:disabled,
 [class*="st-key-paintings_world_artist_answer_field"] input:disabled {
@@ -204,13 +211,116 @@ def _render_feedback(status: str | None, displayed_at: float | None) -> None:
     )
 
 
-def _render_quiz_history(history: QuizHistory, current_quiz_id: str | None) -> None:
+@st.dialog("Clear quiz history", width="small", dismissible=True)
+def _confirm_clear_quiz_history() -> None:
+    st.write("Are you sure you want to remove whole Quiz history?")
+    yes_column, no_column = st.columns(2)
+    with yes_column:
+        if st.button(
+            "Yes",
+            key="paintings_world_confirm_clear_button",
+            type="primary",
+            use_container_width=True,
+        ):
+            try:
+                clear_quiz_history()
+            except OSError as error:
+                st.error(f"Could not clear quiz history: {error}")
+            else:
+                st.session_state["paintings_world_chat"] = {}
+                st.rerun()
+    with no_column:
+        if st.button(
+            "No",
+            key="paintings_world_cancel_clear",
+            use_container_width=True,
+        ):
+            st.rerun()
+
+
+@st.dialog("Clear Learn history", width="small", dismissible=True)
+def _confirm_clear_learning_history() -> None:
+    st.write("Are you sure you want to remove whole Learn history?")
+    yes_column, no_column = st.columns(2)
+    with yes_column:
+        if st.button(
+            "Yes",
+            key="paintings_world_confirm_clear_learn_button",
+            type="primary",
+            use_container_width=True,
+        ):
+            try:
+                clear_learning_history()
+            except OSError as error:
+                st.error(f"Could not clear Learn history: {error}")
+            else:
+                st.rerun()
+    with no_column:
+        if st.button(
+            "No",
+            key="paintings_world_cancel_clear_learn",
+            use_container_width=True,
+        ):
+            st.rerun()
+
+
+@st.dialog("Quiz history", width="medium", dismissible=True)
+def _show_quiz_history_dialog(quiz: QuizRecord) -> None:
+    category_label = ", ".join(quiz.categories) or "All categories"
+    time_label = quiz.started_at[:16].replace("T", " ")
+    statistics = quiz_statistics(quiz)
+    st.caption(f"{category_label} · {time_label} UTC")
+    available_items = (
+        str(statistics.total_available_items)
+        if statistics.total_available_items is not None
+        else "not recorded for this older quiz"
+    )
+    st.write(f"Available paintings in the selected quiz: {available_items}")
+    title_column, author_column = st.columns(2)
+    with title_column:
+        st.markdown("**Title**")
+        st.write(f"Knew on the first attempt: {statistics.title.knew_first_attempt}")
+        if statistics.title.first_attempt_items:
+            st.caption(
+                "Titles: " + ", ".join(statistics.title.first_attempt_items)
+            )
+        st.write(f"Revealed: {statistics.title.revealed}")
+        st.write(
+            "Initially missed, eventually identified: "
+            f"{statistics.title.eventually_identified}"
+        )
+    with author_column:
+        st.markdown("**Author**")
+        st.write(f"Knew on the first attempt: {statistics.author.knew_first_attempt}")
+        if statistics.author.first_attempt_items:
+            st.caption(
+                "Authors: " + ", ".join(statistics.author.first_attempt_items)
+            )
+        st.write(f"Revealed: {statistics.author.revealed}")
+        st.write(
+            "Initially missed, eventually identified: "
+            f"{statistics.author.eventually_identified}"
+        )
+    st.write(f"Items revealed: {statistics.revealed}")
+    st.write(f"Did not know at all before reveal: {statistics.did_not_know_at_all}")
+    if statistics.tracked < len(quiz.painting_ids):
+        st.caption(
+            "Performance tracking is unavailable for older quiz items: "
+            f"{statistics.tracked}/{len(quiz.painting_ids)} items tracked."
+        )
+
+
+def _render_quiz_history(
+    history: QuizHistory,
+    current_quiz_id: str | None,
+) -> None:
     with st.sidebar.expander("Painting quiz history", expanded=False):
         if not history.quizzes:
             st.caption("No painting quizzes saved yet.")
         else:
             for quiz in reversed(history.quizzes):
                 time_label = quiz.started_at[:16].replace("T", " ")
+                category_label = ", ".join(quiz.categories) or "All categories"
                 details_column, delete_column = st.columns([5, 1])
                 with details_column:
                     active_label = (
@@ -218,10 +328,13 @@ def _render_quiz_history(history: QuizHistory, current_quiz_id: str | None) -> N
                         if quiz.quiz_id == current_quiz_id
                         else ""
                     )
-                    st.caption(
-                        f"{time_label} UTC{active_label} · "
-                        f"{len(quiz.painting_ids)} paintings"
-                    )
+                    if st.button(
+                        f"{category_label} · {time_label} UTC{active_label} · "
+                        f"{len(quiz.painting_ids)} paintings",
+                        key=f"paintings_world_open_quiz_{quiz.quiz_id}",
+                        use_container_width=True,
+                    ):
+                        _show_quiz_history_dialog(quiz)
                 with delete_column:
                     if st.button(
                         "x",
@@ -240,34 +353,13 @@ def _render_quiz_history(history: QuizHistory, current_quiz_id: str | None) -> N
                 "Clear all quiz history",
                 key="paintings_world_clear_history",
             ):
-                st.session_state["paintings_world_confirm_clear"] = True
-            if st.session_state.get("paintings_world_confirm_clear", False):
-                st.warning("This will delete every saved quiz and reset display counts.")
-                confirm_column, cancel_column = st.columns(2)
-                with confirm_column:
-                    if st.button(
-                        "Confirm clear",
-                        key="paintings_world_confirm_clear_button",
-                        type="primary",
-                    ):
-                        try:
-                            clear_quiz_history()
-                        except OSError as error:
-                            st.error(f"Could not clear quiz history: {error}")
-                        else:
-                            st.session_state["paintings_world_confirm_clear"] = False
-                            st.session_state["paintings_world_chat"] = {}
-                            st.rerun()
-                with cancel_column:
-                    if st.button(
-                        "Cancel",
-                        key="paintings_world_cancel_clear",
-                    ):
-                        st.session_state["paintings_world_confirm_clear"] = False
-                        st.rerun()
+                _confirm_clear_quiz_history()
 
 
-def _render_learning_history(history: LearningHistory) -> None:
+def _render_learning_history(
+    history: LearningHistory,
+    current_session_id: str | None,
+) -> None:
     with st.sidebar.expander("Learn browsing history", expanded=False):
         if not history.sessions:
             st.caption("No Learn sessions saved yet.")
@@ -278,7 +370,7 @@ def _render_learning_history(history: LearningHistory) -> None:
                 with details_column:
                     active_label = (
                         " · active"
-                        if session.session_id == history.active_session_id
+                        if session.session_id == current_session_id
                         else ""
                     )
                     st.caption(
@@ -304,36 +396,7 @@ def _render_learning_history(history: LearningHistory) -> None:
                 "Clear Learn history",
                 key="paintings_world_clear_learn_history",
             ):
-                st.session_state["paintings_world_confirm_clear_learn"] = True
-            if st.session_state.get(
-                "paintings_world_confirm_clear_learn", False
-            ):
-                st.warning("This will delete all saved Learn browsing history.")
-                confirm_column, cancel_column = st.columns(2)
-                with confirm_column:
-                    if st.button(
-                        "Confirm clear",
-                        key="paintings_world_confirm_clear_learn_button",
-                        type="primary",
-                    ):
-                        try:
-                            clear_learning_history()
-                        except OSError as error:
-                            st.error(f"Could not clear Learn history: {error}")
-                        else:
-                            st.session_state[
-                                "paintings_world_confirm_clear_learn"
-                            ] = False
-                            st.rerun()
-                with cancel_column:
-                    if st.button(
-                        "Cancel",
-                        key="paintings_world_cancel_clear_learn",
-                    ):
-                        st.session_state[
-                            "paintings_world_confirm_clear_learn"
-                        ] = False
-                        st.rerun()
+                _confirm_clear_learning_history()
 
 
 def _show_history_error(error: Exception) -> None:
@@ -372,7 +435,12 @@ def _render_revealed_answers(painting: Painting, item_key: str) -> None:
     _render_painting_details(painting)
 
 
-def _check_title_answer(painting: Painting, item_key: str) -> None:
+def _check_title_answer(
+    painting: Painting,
+    item_key: str,
+    quiz_id: str,
+    item_index: int,
+) -> None:
     feedback_key = f"{item_key}_title_feedback"
     matched_title = matching_title(
         st.session_state.get(f"{item_key}_title_input", ""),
@@ -383,9 +451,17 @@ def _check_title_answer(painting: Painting, item_key: str) -> None:
     if matched_title:
         st.session_state[f"{item_key}_title_solved"] = True
         st.session_state[f"{item_key}_title_correct"] = matched_title
+    else:
+        st.session_state[f"{item_key}_title_had_incorrect_answer"] = True
+    _persist_quiz_item_result(item_key, quiz_id, item_index, painting)
 
 
-def _check_artist_answer(painting: Painting, item_key: str) -> None:
+def _check_artist_answer(
+    painting: Painting,
+    item_key: str,
+    quiz_id: str,
+    item_index: int,
+) -> None:
     feedback_key = f"{item_key}_artist_feedback"
     is_correct = matches_answer(
         st.session_state.get(f"{item_key}_artist_input", ""),
@@ -395,9 +471,52 @@ def _check_artist_answer(painting: Painting, item_key: str) -> None:
     st.session_state[f"{feedback_key}_time"] = time.monotonic()
     if is_correct:
         st.session_state[f"{item_key}_artist_solved"] = True
+    else:
+        st.session_state[f"{item_key}_artist_had_incorrect_answer"] = True
+    _persist_quiz_item_result(item_key, quiz_id, item_index, painting)
 
 
-def _render_guessing(painting: Painting, item_key: str) -> bool:
+def _persist_quiz_item_result(
+    item_key: str,
+    quiz_id: str,
+    item_index: int,
+    painting: Painting,
+    *,
+    revealed: bool = False,
+) -> bool:
+    try:
+        record_quiz_item_result(
+            quiz_id,
+            item_index,
+            title_solved=st.session_state.get(f"{item_key}_title_solved", False),
+            artist_solved=st.session_state.get(f"{item_key}_artist_solved", False),
+            title_had_incorrect_answer=st.session_state.get(
+                f"{item_key}_title_had_incorrect_answer",
+                False,
+            ),
+            artist_had_incorrect_answer=st.session_state.get(
+                f"{item_key}_artist_had_incorrect_answer",
+                False,
+            ),
+            revealed=revealed,
+            polish_title=painting.polish_title,
+            artist_name=painting.artist,
+        )
+    except (OSError, ValueError) as error:
+        st.session_state["paintings_world_quiz_performance_error"] = (
+            f"Could not save quiz performance: {error}"
+        )
+        return False
+    return True
+
+
+def _render_guessing(
+    painting: Painting,
+    item_key: str,
+    quiz_id: str,
+    item_index: int,
+    progress_total: int,
+) -> bool:
     title_solved_key = f"{item_key}_title_solved"
     artist_solved_key = f"{item_key}_artist_solved"
     revealed_key = f"{item_key}_revealed"
@@ -416,6 +535,7 @@ def _render_guessing(painting: Painting, item_key: str) -> bool:
     correct_artist = painting.artist
 
     title_locked = is_revealed or title_solved
+    st.caption(f"{item_index + 1}/{progress_total} paintings")
     st.markdown("**Painting title**")
     with st.container(
         key=f"paintings_world_title_answer_field_{item_key}"
@@ -437,7 +557,7 @@ def _render_guessing(painting: Painting, item_key: str) -> bool:
             "Check title",
             key=f"paintings_world_check_title_{item_key}",
             on_click=_check_title_answer,
-            args=(painting, item_key),
+            args=(painting, item_key, quiz_id, item_index),
             use_container_width=True,
         )
     _render_feedback(
@@ -467,7 +587,7 @@ def _render_guessing(painting: Painting, item_key: str) -> bool:
             "Check artist",
             key=f"paintings_world_check_artist_{item_key}",
             on_click=_check_artist_answer,
-            args=(painting, item_key),
+            args=(painting, item_key, quiz_id, item_index),
             use_container_width=True,
         )
     _render_feedback(
@@ -475,14 +595,21 @@ def _render_guessing(painting: Painting, item_key: str) -> bool:
         st.session_state.get(f"{artist_feedback_key}_time"),
     )
 
-    if not is_revealed:
+    if not is_revealed and not (title_solved and artist_solved):
         if st.button(
             "Reveal",
             key=f"paintings_world_reveal_{item_key}",
             use_container_width=True,
         ):
-            st.session_state[revealed_key] = True
-            st.rerun()
+            if _persist_quiz_item_result(
+                item_key,
+                quiz_id,
+                item_index,
+                painting,
+                revealed=True,
+            ):
+                st.session_state[revealed_key] = True
+                st.rerun()
 
     answers_complete = is_revealed or (title_solved and artist_solved)
     if answers_complete:
@@ -496,58 +623,80 @@ def _render_chat(
     answers_revealed: bool,
     instructions_file: str,
 ) -> None:
-    st.subheader("Ask about this painting")
-    st.caption(
-        "Before revealing the answer, the assistant can only give non-identifying "
-        "hints. Reveal the painting to ask it anything about the artwork."
-        if not answers_revealed
-        else "The assistant can now answer questions using the painting inventory "
-        "and broader art-history knowledge."
+    inventory_reference = "\n".join(
+        [
+            f"- Polish title: {painting.polish_title}",
+            f"- English title: {painting.english_title}",
+            f"- Artist: {painting.artist}",
+            *[f"- {label}: {value}" for label, value in painting.details],
+        ]
     )
-    with st.expander("Chat settings", expanded=False):
-        model = st.selectbox(
-            "OpenAI model",
-            MODEL_OPTIONS,
-            index=MODEL_OPTIONS.index(DEFAULT_MODEL),
-            key="paintings_world_model",
-        )
-        max_tokens = st.number_input(
-            "Maximum output tokens",
-            min_value=100,
-            max_value=4000,
-            value=DEFAULT_MAX_OUTPUT_TOKENS,
-            step=100,
-            key="paintings_world_max_tokens",
-        )
+    default_context = (
+        "Private painting reference for your answer:\n"
+        f"{inventory_reference}"
+    )
+    try:
+        default_instructions = load_chatbot_instructions(instructions_file)
+    except (OSError, ValueError) as error:
+        st.error(f"Could not load chatbot instructions: {error}")
+        return
 
     all_chat = st.session_state.setdefault("paintings_world_chat", {})
     messages = all_chat.setdefault(item_key, [])
-    with st.container(key="paintings_world_chat_controls"):
+
+    def render_chat(max_tokens: int) -> str | None:
+        st.subheader("Ask about this painting")
+        st.caption(
+            "Before revealing the answer, the assistant can only give "
+            "non-identifying hints. Reveal the painting to ask it anything "
+            "about the artwork."
+            if not answers_revealed
+            else "The assistant can now answer questions using the painting "
+            "inventory and broader art-history knowledge."
+        )
+        for message in messages:
+            with st.chat_message(message["role"]):
+                st.write(message["content"])
+                usage = message.get("usage")
+                if usage:
+                    render_token_usage(
+                        input_tokens=usage["input_tokens"],
+                        output_tokens=usage["output_tokens"],
+                        output_token_limit=usage.get(
+                            "output_token_limit",
+                            max_tokens,
+                        ),
+                        reasoning_tokens=usage["reasoning_tokens"],
+                    )
+
+        question = st.chat_input(
+            "Ask for a hint" if not answers_revealed else "Ask about the painting",
+            key=f"paintings_world_chat_input_{item_key}",
+            max_chars=MAX_MESSAGE_CHARS,
+        )
         if st.button(
             "Clear conversation",
             key=f"paintings_world_clear_chat_{item_key}",
         ):
             all_chat[item_key] = []
             st.rerun()
+        return question
 
-    for message in messages:
-        with st.chat_message(message["role"]):
-            st.write(message["content"])
-            usage = message.get("usage")
-            if usage:
-                input_tokens = usage["input_tokens"]
-                output_tokens = usage["output_tokens"]
-                st.caption(
-                    "Tokens used · "
-                    f"input: {input_tokens if input_tokens is not None else 'unavailable'} · "
-                    f"output: {output_tokens if output_tokens is not None else 'unavailable'}"
-                )
-
-    question = st.chat_input(
-        "Ask for a hint" if not answers_revealed else "Ask about the painting",
-        key=f"paintings_world_chat_input_{item_key}",
-        max_chars=MAX_MESSAGE_CHARS,
+    (
+        model,
+        max_tokens,
+        reasoning_effort,
+        verbosity,
+        instructions,
+        context_message,
+        question,
+    ) = render_openai_settings(
+        key_prefix=f"paintings_world_{item_key}",
+        default_instructions=default_instructions,
+        default_context=default_context,
+        render_chat=render_chat,
     )
+
     if not question:
         return
     question = question.strip()
@@ -561,43 +710,35 @@ def _render_chat(
         st.error("OPENAI_API_KEY is missing. Add it to the repository .env file.")
         return
 
-    inventory_reference = "\n".join(
-        [
-            f"- Polish title: {painting.polish_title}",
-            f"- English title: {painting.english_title}",
-            f"- Artist: {painting.artist}",
-            *[
-                f"- {label}: {value}"
-                for label, value in painting.details
-            ],
-        ]
-    )
-    context_message = (
-        "Private painting reference for your answer:\n"
-        f"{inventory_reference}"
-    )
-    try:
-        instructions = load_chatbot_instructions(instructions_file)
-    except (OSError, ValueError) as error:
-        st.error(f"Could not load chatbot instructions: {error}")
-        return
     with st.spinner("Contacting OpenAI..."):
         try:
             response = create_response(
                 api_key=api_key,
                 model=model,
-                instructions=instructions,
+                instructions=instructions.strip(),
                 input=[
-                    {"role": "user", "content": context_message},
+                    *(
+                        [{"role": "user", "content": context_message}]
+                        if context_message.strip()
+                        else []
+                    ),
                     *build_context(messages, question),
                 ],
-                max_output_tokens=int(max_tokens),
+                max_output_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
+                verbosity=verbosity,
             )
         except APIError as error:
             st.error(f"OpenAI request failed: {error}")
             return
 
     stats = response_statistics(response)
+    render_token_usage(
+        input_tokens=stats["input_tokens"],
+        output_tokens=stats["output_tokens"],
+        output_token_limit=max_tokens,
+        reasoning_tokens=stats["reasoning_tokens"],
+    )
     if stats["status"] != "completed":
         st.error(
             f"OpenAI response was not completed: {stats['status']}; "
@@ -612,13 +753,22 @@ def _render_chat(
     messages.extend(
         [
             {"role": "user", "content": question},
-            {"role": "assistant", "content": answer, "usage": stats},
+            {
+                "role": "assistant",
+                "content": answer,
+                "usage": {**stats, "output_token_limit": max_tokens},
+            },
         ]
     )
     st.rerun()
 
 
-def _render_painting_image(painting_id: str, image_path: Path) -> bool:
+def _render_painting_image(
+    painting_id: str,
+    image_path: Path,
+    *,
+    centered: bool = False,
+) -> bool:
     try:
         mime_type, encoded_image = _load_display_image(
             str(image_path),
@@ -627,8 +777,11 @@ def _render_painting_image(painting_id: str, image_path: Path) -> bool:
     except (OSError, ValueError, KeyError) as error:
         st.error(f"Could not prepare painting image {painting_id}: {error}")
         return False
+    frame_class = "paintings-world-image-frame"
+    if centered:
+        frame_class += " paintings-world-image-frame-centered"
     st.markdown(
-        '<div class="paintings-world-image-frame">'
+        f'<div class="{frame_class}">'
         f'<img src="data:{mime_type};base64,{encoded_image}" '
         f'alt="Painting {painting_id}">'
         "</div>",
@@ -637,12 +790,42 @@ def _render_painting_image(painting_id: str, image_path: Path) -> bool:
     return True
 
 
+@st.dialog("Painting", width=900, dismissible=True)
+def _show_browse_painting_dialog(
+    painting: Painting,
+    image_path: Path | None,
+) -> None:
+    image_column, answer_column = st.columns([800, 420], gap="medium")
+    with image_column:
+        if image_path is None:
+            st.warning("No image is available for this inventory entry.")
+        else:
+            _render_painting_image(
+                painting.painting_id,
+                image_path,
+                centered=True,
+            )
+    with answer_column:
+        _render_revealed_answers(
+            painting,
+            f"paintings_world_browse_dialog_{painting.painting_id}",
+        )
+        st.caption(f"English title: {painting.english_title}")
+
+
 def _render_quiz_tab(
     paintings_by_id: dict[str, Painting],
     images: dict[str, Path],
     available_ids: tuple[str, ...],
     history: QuizHistory,
 ) -> None:
+    performance_error = st.session_state.pop(
+        "paintings_world_quiz_performance_error",
+        None,
+    )
+    if performance_error:
+        st.error(performance_error)
+
     current_quiz_id = st.session_state.get("paintings_world_current_quiz_id")
     if current_quiz_id and not any(
         quiz.quiz_id == current_quiz_id for quiz in history.quizzes
@@ -653,19 +836,74 @@ def _render_quiz_tab(
     if current_quiz_id is None:
         st.title("Paintings (World)")
         st.caption("Identify the title and artist.")
+        setup_key = "paintings_world_quiz_category_setup"
+        selected_categories_key = "paintings_world_quiz_selected_categories"
+        if not st.session_state.get(setup_key, False):
+            if st.button(
+                "Start quiz",
+                key="paintings_world_start_quiz",
+                type="primary",
+            ):
+                st.session_state[setup_key] = True
+                st.rerun()
+            return
+
+        categories = tuple(
+            sorted(
+                {
+                    paintings_by_id[painting_id].category
+                    for painting_id in available_ids
+                    if paintings_by_id[painting_id].category
+                },
+                key=str.casefold,
+            )
+        )
+        if not categories:
+            st.error("No broad painting categories with available images were found.")
+            return
+
+        st.session_state.setdefault(selected_categories_key, [])
+        if st.button(
+            "Select all categories",
+            key="paintings_world_quiz_select_all_categories",
+        ):
+            st.session_state[selected_categories_key] = list(categories)
+        selected_categories = st.multiselect(
+            "Select broad categories",
+            categories,
+            key=selected_categories_key,
+        )
+        if not selected_categories:
+            st.caption("Select at least one category to start the quiz.")
         if st.button(
             "Start quiz",
-            key="paintings_world_start_quiz",
+            key="paintings_world_start_selected_quiz",
             type="primary",
+            disabled=not selected_categories,
         ):
+            selected_category_set = set(selected_categories)
+            selected_ids = tuple(
+                painting_id
+                for painting_id in available_ids
+                if paintings_by_id[painting_id].category in selected_category_set
+            )
+            artist_by_id = {
+                painting_id: paintings_by_id[painting_id].artist
+                for painting_id in selected_ids
+            }
             try:
-                updated_history = start_quiz(available_ids)
+                updated_history = start_quiz(
+                    selected_ids,
+                    categories=tuple(selected_categories),
+                    artist_by_id=artist_by_id,
+                )
             except (OSError, ValueError) as error:
                 _show_history_error(error)
             else:
                 st.session_state["paintings_world_current_quiz_id"] = (
                     updated_history.active_quiz_id
                 )
+                st.session_state[setup_key] = False
                 st.rerun()
         return
 
@@ -685,6 +923,15 @@ def _render_quiz_tab(
 
     step = len(active_quiz.painting_ids)
     item_key = f"paintings_world_{active_quiz.quiz_id}_{step}_{painting_id}"
+    quiz_available_ids = tuple(
+        candidate_id
+        for candidate_id in available_ids
+        if not active_quiz.categories
+        or paintings_by_id[candidate_id].category in active_quiz.categories
+    )
+    if not quiz_available_ids:
+        st.error("No available paintings match this quiz's saved categories.")
+        return
     with st.container(key="paintings_world_stage"):
         image_column, answer_column = st.columns([800, 420], gap="medium")
         with image_column:
@@ -695,7 +942,13 @@ def _render_quiz_tab(
                 return
 
         with answer_column:
-            answers_revealed = _render_guessing(painting, item_key)
+            answers_revealed = _render_guessing(
+                painting,
+                item_key,
+                active_quiz.quiz_id,
+                step - 1,
+                len(quiz_available_ids),
+            )
             if answers_revealed:
                 if st.button(
                     "Next painting →",
@@ -704,7 +957,14 @@ def _render_quiz_tab(
                     use_container_width=True,
                 ):
                     try:
-                        advance_quiz(available_ids, quiz_id=active_quiz.quiz_id)
+                        advance_quiz(
+                            quiz_available_ids,
+                            quiz_id=active_quiz.quiz_id,
+                            artist_by_id={
+                                candidate_id: paintings_by_id[candidate_id].artist
+                                for candidate_id in quiz_available_ids
+                            },
+                        )
                     except (OSError, ValueError) as error:
                         _show_history_error(error)
                     else:
@@ -744,10 +1004,18 @@ def _render_learning_tab(
         (
             item
             for item in history.sessions
-            if item.session_id == history.active_session_id
+            if item.session_id
+            == st.session_state.get("paintings_world_current_learn_session_id")
         ),
         None,
     )
+    if (
+        session is None
+        and st.session_state.get("paintings_world_current_learn_session_id")
+        is not None
+    ):
+        st.session_state.pop("paintings_world_current_learn_session_id", None)
+
     if session is None:
         category = st.selectbox(
             "Category",
@@ -759,16 +1027,29 @@ def _render_learning_tab(
             key="paintings_world_learn_start",
             type="primary",
         ):
-            category_ids = tuple(
-                painting.painting_id
+            category_paintings = tuple(
+                painting
                 for painting in available_paintings
                 if painting.category == category
             )
+            category_ids = tuple(
+                painting.painting_id for painting in category_paintings
+            )
             try:
-                start_learning_session(category, category_ids)
+                updated_history = start_learning_session(
+                    category,
+                    category_ids,
+                    artist_by_id={
+                        painting.painting_id: painting.artist
+                        for painting in category_paintings
+                    },
+                )
             except (OSError, ValueError) as error:
                 st.error(f"Could not start Learn session: {error}")
             else:
+                st.session_state["paintings_world_current_learn_session_id"] = (
+                    updated_history.active_session_id
+                )
                 st.rerun()
         return
 
@@ -805,6 +1086,21 @@ def _render_learning_tab(
                         st.error(f"Could not advance Learn session: {error}")
                     else:
                         st.rerun()
+                if st.button(
+                    "End session and return to categories",
+                    key=f"paintings_world_learn_end_{session.session_id}",
+                    use_container_width=True,
+                ):
+                    try:
+                        finish_learning_session(session.session_id)
+                    except (OSError, ValueError) as error:
+                        st.error(f"Could not finish Learn session: {error}")
+                    else:
+                        st.session_state.pop(
+                            "paintings_world_current_learn_session_id",
+                            None,
+                        )
+                        st.rerun()
             else:
                 st.success("All paintings in this category have been covered.")
                 if st.button(
@@ -817,6 +1113,10 @@ def _render_learning_tab(
                     except (OSError, ValueError) as error:
                         st.error(f"Could not finish Learn session: {error}")
                     else:
+                        st.session_state.pop(
+                            "paintings_world_current_learn_session_id",
+                            None,
+                        )
                         st.rerun()
             st.caption(
                 f"{viewed_count}/{category_total} paintings covered in this category"
@@ -844,255 +1144,482 @@ def _clear_painting_data_caches() -> None:
     _load_display_image.clear()
 
 
-def _build_upload_prompt(
-    instructions: str,
-    painting_title: str,
-    categories: tuple[str, ...],
-    subcategory_examples: tuple[str, ...],
-) -> str:
-    title = painting_title.strip()
-    title_context = (
-        f"User-provided painting title: {json.dumps(title, ensure_ascii=False)}\n"
-        "Use it as an identification clue and verify it against the attached "
-        "image and reliable sources.\n\n"
-        if title
-        else ""
+def _clear_browse_filters() -> None:
+    for key, value in (
+        ("paintings_world_browse_filter_polish_title", ""),
+        ("paintings_world_browse_filter_english_title", ""),
+        ("paintings_world_browse_filter_artist", []),
+        ("paintings_world_browse_filter_main_group", []),
+        ("paintings_world_browse_filter_year", ""),
+    ):
+        st.session_state[key] = value
+
+
+def _reset_upload_form_state() -> None:
+    generation = st.session_state.get(_UPLOAD_IMAGE_WIDGET_GENERATION_KEY, 0)
+    st.session_state.pop(
+        f"paintings_world_upload_image_{generation}",
+        None,
     )
-    category_list = "\n".join(f"- {category}" for category in categories)
-    subcategory_list = "\n".join(
-        f"- {subcategory}" for subcategory in subcategory_examples
-    )
-    instructions = (
-        instructions.replace(
-            "{available_categories}",
-            category_list or "- No categories are currently available.",
-        )
-        .replace(
-            "{subcategory_examples}",
-            subcategory_list or "- No subcategories are currently available.",
-        )
+    st.session_state.pop("paintings_world_upload_image", None)
+    for key in (
+        *_UPLOAD_GPT_FIELD_KEYS,
+        *(f"{field_key}_{generation}" for field_key in _UPLOAD_GPT_FIELD_KEYS),
+        f"paintings_world_upload_gpt_title_{generation}",
+    ):
+        st.session_state.pop(key, None)
+    st.session_state[_UPLOAD_IMAGE_WIDGET_GENERATION_KEY] = generation + 1
+    for key in (
+        "paintings_world_upload_gpt_title",
+        "paintings_world_upload_gpt_response",
+        "paintings_world_upload_gpt_usage",
+        _UPLOAD_GPT_PENDING_VALUES_KEY,
+        "paintings_world_pending_upload",
+        "paintings_world_upload_success",
+    ):
+        st.session_state.pop(key, None)
+
+
+def _upload_form_has_content(image_widget_generation: int) -> bool:
+    image_widget_key = f"paintings_world_upload_image_{image_widget_generation}"
+    field_widget_keys = tuple(
+        f"{field_key}_{image_widget_generation}"
+        for field_key in _UPLOAD_GPT_FIELD_KEYS
     )
     return (
-        f"{title_context}"
-        "Identify the painting shown in the attached image and find all six "
-        "database fields: Polish title, English title actually used by "
-        "reliable English-language sources, artist, broad category, detailed "
-        "subcategory, and year painted.\n\n"
-        f"{instructions.strip()}"
-    )
-
-
-def _load_upload_taxonomy() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    paintings = load_paintings()
-    categories = tuple(
-        sorted(
-            {
-                painting.category.strip()
-                for painting in paintings
-                if painting.category.strip()
-            },
-            key=str.casefold,
+        st.session_state.get(image_widget_key) is not None
+        or st.session_state.get("paintings_world_upload_image") is not None
+        or any(
+            str(st.session_state.get(key, "")).strip()
+            for key in (
+                *field_widget_keys,
+                *_UPLOAD_GPT_FIELD_KEYS,
+                f"paintings_world_upload_gpt_title_{image_widget_generation}",
+                "paintings_world_upload_gpt_title",
+            )
+        )
+        or bool(
+            st.session_state.get("paintings_world_upload_gpt_response")
+            or st.session_state.get("paintings_world_upload_gpt_usage")
+            or st.session_state.get(_UPLOAD_GPT_PENDING_VALUES_KEY)
+            or st.session_state.get("paintings_world_pending_upload")
         )
     )
-    subcategories = tuple(
-        sorted(
-            {
-                value.strip()
-                for painting in paintings
-                for label, value in painting.details
-                if (
-                    "subcategory" in label.casefold()
-                    or "podgrup" in label.casefold()
+
+
+@st.dialog("Confirm painting deletion", width="small", dismissible=True)
+def _confirm_painting_deletion(painting: Painting) -> None:
+    st.write(
+        f"Are you sure that you would like to delete **{painting.polish_title}** "
+        f"painted by **{painting.artist}** from the database?"
+    )
+    delete_column, cancel_column = st.columns(2)
+    with delete_column:
+        if st.button(
+            "Delete",
+            key=f"paintings_world_browse_confirm_delete_{painting.painting_id}",
+            type="primary",
+            use_container_width=True,
+        ):
+            try:
+                result = delete_painting(painting.painting_id)
+            except (OSError, ValueError) as error:
+                st.error(f"Could not delete the painting: {error}")
+            else:
+                _clear_painting_data_caches()
+                success_message = (
+                    f"Deleted {painting.polish_title} and archived its details "
+                    "and image."
                 )
-                and value.strip()
-            },
-            key=str.casefold,
-        )
+                if result.additional_archived_image_paths:
+                    success_message += (
+                        f" Also archived "
+                        f"{len(result.additional_archived_image_paths)} additional "
+                        "image variant(s) for this painting."
+                    )
+                if result.quarantined_duplicate_image_paths:
+                    duplicate_directory = (
+                        result.quarantined_duplicate_image_paths[0].parent
+                    )
+                    success_message += (
+                        f" Preserved "
+                        f"{len(result.quarantined_duplicate_image_paths)} duplicate "
+                        f"image variant(s) in {duplicate_directory}."
+                    )
+                st.session_state["paintings_world_browse_delete_success"] = (
+                    success_message
+                )
+                st.rerun()
+    with cancel_column:
+        if st.button(
+            "Cancel",
+            key=f"paintings_world_browse_cancel_delete_{painting.painting_id}",
+            use_container_width=True,
+        ):
+            st.rerun()
+
+
+def _painting_year(painting: Painting) -> str:
+    return next(
+        (
+            value
+            for label, value in painting.details
+            if "year" in label.casefold() or "rok" in label.casefold()
+        ),
+        "",
     )
-    return categories, subcategories
 
 
-def _parse_upload_response(response: str) -> tuple[str, ...]:
-    try:
-        values = ast.literal_eval(response)
-    except (SyntaxError, ValueError) as error:
-        raise ValueError(
-            "The response is not a valid Python list. Paste only a list of "
-            "six quoted strings in the required order."
-        ) from error
-
-    if not isinstance(values, list):
-        raise ValueError("The response must be a Python list.")
-    if len(values) != len(_UPLOAD_FIELD_KEYS):
-        raise ValueError(
-            "The list must contain exactly six strings: Polish title, English "
-            "title, artist, category, subcategory, and year painted."
-        )
-    if any(not isinstance(value, str) for value in values):
-        raise ValueError("Every item in the list must be a string.")
-    return tuple(value.strip() for value in values)
-
-
-def _prepare_upload_response(image_key: str) -> str | None:
-    stage_key = f"paintings_world_upload_stage_{image_key}"
-    if st.session_state.get(stage_key) != "response":
-        return None
-
-    response_key = f"paintings_world_upload_response_{image_key}"
-    response = st.session_state.get(response_key, "").strip()
-    if not response:
-        return None
-
-    try:
-        field_values = _parse_upload_response(response)
-    except ValueError as error:
-        return str(error)
-
-    processed_key = f"{response_key}_processed"
-    if st.session_state.get(processed_key) != response:
-        for key, value in zip(_UPLOAD_FIELD_KEYS, field_values):
-            st.session_state[key] = value
-        st.session_state[processed_key] = response
-    return None
-
-
-def _build_upload_prompt_link(prompt: str) -> str:
-    escaped_prompt = escape_html(prompt, quote=True)
-    return f"""
-<a
-    href="https://chatgpt.com/"
-    target="_blank"
-    rel="noopener noreferrer"
-    data-prompt="{escaped_prompt}"
-    id="paintings-world-copy-and-chat"
-    style="display:inline-block;padding:0.6rem 1rem;border-radius:0.5rem;
-           background:#ff4b4b;color:white;text-decoration:none;font-weight:600;"
->Copy text to clipboard and check it in chat</a>
-<span id="paintings-world-copy-status" role="status" style="margin-left:0.75rem;"></span>
-<script>
-const link = document.getElementById("paintings-world-copy-and-chat");
-const status = document.getElementById("paintings-world-copy-status");
-link.addEventListener("click", async () => {{
-    try {{
-        if (navigator.clipboard && window.isSecureContext) {{
-            await navigator.clipboard.writeText(link.dataset.prompt);
-        }} else {{
-            const textarea = document.createElement("textarea");
-            textarea.value = link.dataset.prompt;
-            textarea.style.position = "fixed";
-            textarea.style.opacity = "0";
-            document.body.appendChild(textarea);
-            textarea.select();
-            const copied = document.execCommand("copy");
-            textarea.remove();
-            if (!copied) {{
-                throw new Error("Clipboard copy was rejected.");
-            }}
-        }}
-        status.textContent = "Prompt copied to clipboard.";
-    }} catch (error) {{
-        status.textContent = "Copy failed. Copy the prompt from the text box.";
-    }}
-}});
-</script>
-"""
-
-
-def _render_upload_prompt(
-    image_bytes: bytes,
-    categories: tuple[str, ...],
-    subcategories: tuple[str, ...],
-    response_error: str | None,
+def _render_browse_tab(
+    paintings: tuple[Painting, ...],
+    images: dict[str, Path],
 ) -> None:
-    image_key = hashlib.sha256(image_bytes).hexdigest()[:16]
-    stage_key = f"paintings_world_upload_stage_{image_key}"
-    stage = st.session_state.setdefault(stage_key, "prompt")
-    response_key = f"paintings_world_upload_response_{image_key}"
+    st.subheader("Browse database")
+    delete_success_message = st.session_state.pop(
+        "paintings_world_browse_delete_success",
+        None,
+    )
+    if delete_success_message:
+        st.toast(delete_success_message, duration=3)
 
-    if stage == "response":
-        st.subheader("Paste ChatGPT response")
-        st.caption(
-            "Paste only the Python list returned by ChatGPT. A valid list "
-            "will fill the painting fields below."
+    column_widths = (2.3, 2.3, 1.8, 1.7, 1, 1.2, 0.35)
+    header_columns = st.columns(column_widths)
+    for column, heading in zip(
+        header_columns,
+        (
+            "Polish Title",
+            "English Title",
+            "Artist",
+            "Main Group",
+            "Year",
+            "",
+            "",
+        ),
+    ):
+        with column:
+            st.markdown(f"**{heading}**" if heading else "")
+
+    filter_columns = st.columns(column_widths)
+    with filter_columns[0]:
+        polish_title_filter = st.text_input(
+            "Filter Polish Title",
+            key="paintings_world_browse_filter_polish_title",
+            placeholder="Filter Polish Title",
+            label_visibility="collapsed",
+        ).casefold()
+    with filter_columns[1]:
+        english_title_filter = st.text_input(
+            "Filter English Title",
+            key="paintings_world_browse_filter_english_title",
+            placeholder="Filter English Title",
+            label_visibility="collapsed",
+        ).casefold()
+    with filter_columns[2]:
+        selected_artists = st.multiselect(
+            "Filter Artist",
+            sorted(
+                {painting.artist for painting in paintings if painting.artist},
+                key=str.casefold,
+            ),
+            key="paintings_world_browse_filter_artist",
+            placeholder="Filter Artist",
+            label_visibility="collapsed",
         )
-        response = st.text_area(
-            "ChatGPT response",
-            height=180,
-            key=response_key,
+    with filter_columns[3]:
+        selected_groups = st.multiselect(
+            "Filter Main Group",
+            sorted(
+                {painting.category for painting in paintings if painting.category},
+                key=str.casefold,
+            ),
+            key="paintings_world_browse_filter_main_group",
+            placeholder="Filter Main Group",
+            label_visibility="collapsed",
         )
-        if response_error:
-            st.error(response_error)
-        elif response.strip():
-            st.success("Response accepted; the painting fields are populated.")
-        if st.button(
-            "Check in chat again",
-            key=f"paintings_world_upload_check_again_{image_key}",
-        ):
-            st.session_state[stage_key] = "chat"
-            st.rerun()
+    with filter_columns[4]:
+        year_filter = st.text_input(
+            "Filter Year",
+            key="paintings_world_browse_filter_year",
+            placeholder="Filter Year",
+            label_visibility="collapsed",
+        ).casefold()
+
+    has_active_filter = any(
+        (
+            polish_title_filter,
+            english_title_filter,
+            selected_artists,
+            selected_groups,
+            year_filter,
+        )
+    )
+    with filter_columns[5]:
+        if has_active_filter:
+            st.button(
+                "Clear filtering",
+                key="paintings_world_browse_clear_filters",
+                on_click=_clear_browse_filters,
+                use_container_width=True,
+            )
+
+    filtered_paintings = [
+        painting
+        for painting in paintings
+        if (
+            not polish_title_filter
+            or polish_title_filter in painting.polish_title.casefold()
+        ) and (
+            not english_title_filter
+            or english_title_filter in painting.english_title.casefold()
+        ) and (
+            not selected_artists or painting.artist in selected_artists
+        ) and (
+            not selected_groups or painting.category in selected_groups
+        ) and (
+            not year_filter or year_filter in _painting_year(painting).casefold()
+        )
+    ]
+    if not has_active_filter:
+        st.info("Apply at least one filter above to display matching paintings.")
         return
 
-    st.subheader("Prompt for ChatGPT")
-    st.caption("Attach this image in ChatGPT, then paste the prompt below.")
-    painting_title = st.text_input(
-        "Painting title",
-        help="Enter a known title to guide identification; leave blank if unknown.",
-        key=f"paintings_world_upload_title_{image_key}",
+    st.caption(f"{len(filtered_paintings)} of {len(paintings)} paintings")
+
+    for painting in filtered_paintings:
+        year = _painting_year(painting)
+        row_columns = st.columns(column_widths)
+        with row_columns[0]:
+            if st.button(
+                painting.polish_title,
+                key=f"paintings_world_browse_view_{painting.painting_id}",
+                use_container_width=True,
+            ):
+                _show_browse_painting_dialog(
+                    painting,
+                    images.get(painting.painting_id),
+                )
+        with row_columns[1]:
+            st.write(painting.english_title)
+        with row_columns[2]:
+            st.write(painting.artist)
+        with row_columns[3]:
+            st.write(painting.category)
+        with row_columns[4]:
+            st.write(year)
+        with row_columns[6]:
+            if st.button(
+                "x",
+                key=f"paintings_world_browse_delete_{painting.painting_id}",
+                help=f"Delete {painting.polish_title}",
+            ):
+                _confirm_painting_deletion(painting)
+
+
+def _build_upload_fixed_prompt(
+    prompt_template: str,
+    user_title_text_input: str,
+) -> str:
+    return prompt_template.replace(
+        "{user_title_text_input}",
+        user_title_text_input,
+    )
+
+
+def _parse_upload_gpt_response(answer: str) -> tuple[str, ...]:
+    try:
+        values = ast.literal_eval(answer)
+    except (SyntaxError, ValueError) as error:
+        raise ValueError("The response is not a valid Python list.") from error
+
+    if (
+        not isinstance(values, list)
+        or len(values) != len(_UPLOAD_GPT_FIELD_KEYS)
+        or not all(isinstance(value, str) for value in values)
+    ):
+        raise ValueError(
+            "The response must be a Python list containing exactly six strings."
+        )
+    return tuple(values)
+
+
+def _render_upload_gpt(widget_generation: int) -> None:
+    prompt_path = (
+        PROJECT_DIR / "gpt_fixed_prompts" / _UPLOAD_FIXED_PROMPT_FILE
     )
     try:
-        instructions = load_chatbot_instructions(_UPLOAD_INSTRUCTIONS_FILE)
-    except (OSError, ValueError) as error:
-        st.error(f"Could not load chatbot instructions: {error}")
+        prompt_template = prompt_path.read_text(encoding="utf-8")
+    except OSError as error:
+        st.error(f"Could not load the fixed GPT prompt: {error}")
         return
 
-    sample_key = f"paintings_world_upload_subcategories_{image_key}"
-    if sample_key not in st.session_state:
-        st.session_state[sample_key] = tuple(
-            random.sample(subcategories, min(20, len(subcategories)))
+    title_key = f"paintings_world_upload_gpt_title_{widget_generation}"
+    response_key = "paintings_world_upload_gpt_response"
+    usage_key = "paintings_world_upload_gpt_usage"
+
+    def render_controls(_max_tokens: int) -> str | None:
+        painting_title = st.text_input(
+            "Provide Painting Name",
+            key=title_key,
         )
-    subcategory_examples = st.session_state[sample_key]
-    taxonomy_key = hashlib.sha256(
-        "\0".join((*categories, *subcategory_examples)).encode("utf-8")
-    ).hexdigest()[:16]
-    title_key = hashlib.sha256(painting_title.strip().encode("utf-8")).hexdigest()[:16]
-    prompt = st.text_area(
-        "Edit the prompt before opening ChatGPT",
-        value=_build_upload_prompt(
-            instructions,
-            painting_title,
-            categories,
-            subcategory_examples,
-        ),
-        height=320,
-        key=(
-            f"paintings_world_upload_prompt_{image_key}_"
-            f"{taxonomy_key}_{title_key}"
-        ),
+        if st.button(
+            "Check information about this painting",
+            key="paintings_world_upload_gpt_check",
+            type="primary",
+            use_container_width=True,
+        ):
+            if not painting_title.strip():
+                st.error("Provide a painting name.")
+                return None
+            return "check"
+
+        answer = st.session_state.get(response_key)
+        if answer:
+            with st.chat_message("assistant"):
+                st.write(answer)
+                usage = st.session_state.get(usage_key)
+                if usage:
+                    render_token_usage(
+                        input_tokens=usage["input_tokens"],
+                        output_tokens=usage["output_tokens"],
+                        output_token_limit=usage["output_token_limit"],
+                        reasoning_tokens=usage["reasoning_tokens"],
+                    )
+        return None
+
+    max_tokens_key = "paintings_world_upload_gpt_max_tokens"
+    max_tokens_initialized_key = (
+        "paintings_world_upload_gpt_max_tokens_initialized"
     )
-    if stage == "prompt":
-        if st.button(
-            "Continue to ChatGPT",
-            key=f"paintings_world_upload_continue_{image_key}",
+    if not st.session_state.get(max_tokens_initialized_key, False):
+        if (
+            st.session_state.get(
+                max_tokens_key,
+                DEFAULT_MAX_OUTPUT_TOKENS,
+            )
+            == DEFAULT_MAX_OUTPUT_TOKENS
         ):
-            st.session_state[stage_key] = "chat"
-            st.rerun()
-    else:
-        st.components.v1.html(_build_upload_prompt_link(prompt), height=64)
-        if st.button(
-            "I have a response",
-            key=f"paintings_world_upload_response_ready_{image_key}",
-        ):
-            st.session_state[stage_key] = "response"
-            st.rerun()
+            st.session_state[max_tokens_key] = _UPLOAD_MAX_OUTPUT_TOKENS
+        st.session_state[max_tokens_initialized_key] = True
+
+    (
+        model,
+        max_tokens,
+        reasoning_effort,
+        verbosity,
+        _instructions,
+        _context,
+        action,
+    ) = render_openai_settings(
+        key_prefix="paintings_world_upload_gpt",
+        default_instructions=None,
+        default_context="",
+        render_chat=render_controls,
+        default_max_output_tokens=_UPLOAD_MAX_OUTPUT_TOKENS,
+        show_model_context=False,
+    )
+    if action != "check":
+        return
+
+    prompt = _build_upload_fixed_prompt(
+        prompt_template,
+        st.session_state[title_key],
+    )
+    load_dotenv(PROJECT_DIR.parent / ".env", override=True)
+    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    if not api_key:
+        st.error("OPENAI_API_KEY is missing. Add it to the repository .env file.")
+        return
+
+    with st.spinner("Contacting OpenAI..."):
+        try:
+            response = create_response(
+                api_key=api_key,
+                model=model,
+                instructions="",
+                input=prompt,
+                max_output_tokens=max_tokens,
+                reasoning_effort=reasoning_effort,
+                verbosity=verbosity,
+            )
+        except APIError as error:
+            st.error(f"OpenAI request failed: {error}")
+            return
+
+    stats = response_statistics(response)
+    st.session_state[usage_key] = {
+        **stats,
+        "output_token_limit": max_tokens,
+    }
+    if stats["status"] != "completed":
+        render_token_usage(
+            input_tokens=stats["input_tokens"],
+            output_tokens=stats["output_tokens"],
+            output_token_limit=max_tokens,
+            reasoning_tokens=stats["reasoning_tokens"],
+        )
+        st.error(
+            f"OpenAI response was not completed: {stats['status']}; "
+            f"reason: {stats['incomplete_reason'] or 'unavailable'}."
+        )
+        return
+
+    answer = response.output_text.strip()
+    if not answer:
+        st.error("OpenAI returned no text.")
+        return
+    try:
+        values = _parse_upload_gpt_response(answer)
+    except ValueError as error:
+        st.error(f"Could not populate the upload fields: {error}")
+        st.code(answer)
+        return
+
+    st.session_state[response_key] = answer
+    st.session_state[_UPLOAD_GPT_PENDING_VALUES_KEY] = values
+    st.rerun()
 
 
 def _render_upload_tab() -> None:
+    success_id = st.session_state.pop(
+        "paintings_world_upload_success",
+        None,
+    )
+    if st.session_state.pop(_UPLOAD_RESET_PENDING_KEY, False):
+        _reset_upload_form_state()
+    image_widget_generation = st.session_state.setdefault(
+        _UPLOAD_IMAGE_WIDGET_GENERATION_KEY,
+        0,
+    )
+    if success_id is not None:
+        st.toast("Painting added successfully.", duration=3)
+
     st.subheader("Add a painting")
+    image_widget_key = f"paintings_world_upload_image_{image_widget_generation}"
+    field_widget_keys = tuple(
+        f"{field_key}_{image_widget_generation}"
+        for field_key in _UPLOAD_GPT_FIELD_KEYS
+    )
+    if _upload_form_has_content(image_widget_generation):
+        if st.button(
+            "Restart upload",
+            key="paintings_world_upload_restart",
+        ):
+            _reset_upload_form_state()
+            st.rerun()
+
+    pending_values = st.session_state.pop(
+        _UPLOAD_GPT_PENDING_VALUES_KEY,
+        None,
+    )
+    if pending_values is not None:
+        for field_key, value in zip(field_widget_keys, pending_values):
+            st.session_state[field_key] = value
+
     st.caption("Supported image formats: JPG, PNG, and WEBP.")
     uploaded_file = st.file_uploader(
         "Drop an image here or browse",
         type=["jpg", "jpeg", "png", "webp"],
-        key="paintings_world_upload_image",
+        key=image_widget_key,
     )
     image_bytes = uploaded_file.getvalue() if uploaded_file is not None else b""
     image_is_valid = False
@@ -1104,47 +1631,32 @@ def _render_upload_tab() -> None:
         else:
             image_is_valid = True
 
-    if image_is_valid:
-        image_key = hashlib.sha256(image_bytes).hexdigest()[:16]
-        try:
-            categories, subcategories = _load_upload_taxonomy()
-        except (OSError, ValueError) as error:
-            st.error(f"Could not load painting categories: {error}")
-        else:
-            response_error = _prepare_upload_response(image_key)
-            _render_upload_prompt(
-                image_bytes,
-                categories,
-                subcategories,
-                response_error,
-            )
-
     left_column, right_column = st.columns(2)
     with left_column:
         polish_title = st.text_input(
             "Polish title *",
-            key="paintings_world_upload_polish_title",
+            key=field_widget_keys[0],
         )
         english_title = st.text_input(
             "English title *",
-            key="paintings_world_upload_english_title",
+            key=field_widget_keys[1],
         )
         artist = st.text_input(
             "Artist *",
-            key="paintings_world_upload_artist",
+            key=field_widget_keys[2],
         )
     with right_column:
         category = st.text_input(
             "Style / category *",
-            key="paintings_world_upload_category",
+            key=field_widget_keys[3],
         )
         subcategory = st.text_input(
             "Style / subcategory (optional)",
-            key="paintings_world_upload_subcategory",
+            key=field_widget_keys[4],
         )
         year = st.text_input(
             "Year painted *",
-            key="paintings_world_upload_year",
+            key=field_widget_keys[5],
         )
 
     details = PaintingDetails(
@@ -1155,6 +1667,7 @@ def _render_upload_tab() -> None:
         subcategory=subcategory,
         year=year,
     )
+
     if st.button(
         "Upload painting",
         type="primary",
@@ -1181,15 +1694,12 @@ def _render_upload_tab() -> None:
             st.error(f"Could not upload the painting: {error}")
         else:
             st.session_state["paintings_world_upload_success"] = result.painting_id
+            st.session_state[_UPLOAD_RESET_PENDING_KEY] = True
             _clear_painting_data_caches()
             st.rerun()
 
-    success_id = st.session_state.pop(
-        "paintings_world_upload_success",
-        None,
-    )
-    if success_id is not None:
-        st.success(f"Painting added successfully.")
+    if image_is_valid:
+        _render_upload_gpt(image_widget_generation)
 
     pending = st.session_state.get("paintings_world_pending_upload")
     if pending is None:
@@ -1226,6 +1736,7 @@ def _render_upload_tab() -> None:
                 st.session_state["paintings_world_upload_success"] = (
                     result.painting_id
                 )
+                st.session_state[_UPLOAD_RESET_PENDING_KEY] = True
                 _clear_painting_data_caches()
                 st.rerun()
     with cancel_column:
@@ -1272,8 +1783,8 @@ def render() -> None:
         )
 
     available_ids = tuple(item.painting_id for item in available_paintings)
-    quiz_tab, learn_tab, upload_tab = st.tabs(
-        ["Quiz", "Learn", "Upload database"],
+    quiz_tab, learn_tab, upload_tab, browse_tab = st.tabs(
+        ["Quiz", "Learn", "Upload database", "Browse database"],
         key="paintings_world_tabs",
         on_change="rerun",
     )
@@ -1291,7 +1802,12 @@ def render() -> None:
             )
     with learn_tab:
         if learn_tab.open:
-            _render_learning_history(learning_history)
+            _render_learning_history(
+                learning_history,
+                st.session_state.get(
+                    "paintings_world_current_learn_session_id"
+                ),
+            )
             _render_learning_tab(
                 paintings_by_id,
                 images,
@@ -1301,3 +1817,6 @@ def render() -> None:
     with upload_tab:
         if upload_tab.open:
             _render_upload_tab()
+    with browse_tab:
+        if browse_tab.open:
+            _render_browse_tab(paintings, images)

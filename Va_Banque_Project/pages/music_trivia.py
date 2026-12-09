@@ -1,4 +1,4 @@
-from components.placeholder import render_placeholder
+from features.music_trivia.ui import render
 
 
-render_placeholder("Music Trivia")
+render()

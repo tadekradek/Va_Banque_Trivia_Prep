@@ -1,9 +1,10 @@
 import json
-import random
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
+
+from features.paintings_world.ordering import randomize_painting_ids
 
 
 LEARNING_HISTORY_PATH = (
@@ -112,6 +113,8 @@ def start_learning_session(
     category: str,
     painting_ids: tuple[str, ...],
     path: Path = LEARNING_HISTORY_PATH,
+    *,
+    artist_by_id: dict[str, str] | None = None,
 ) -> LearningHistory:
     if not category.strip():
         raise ValueError("Select a category before starting a Learn session.")
@@ -119,7 +122,7 @@ def start_learning_session(
         raise ValueError("The selected category has no paintings.")
 
     history = load_learning_history(path)
-    ordered_ids = tuple(random.sample(painting_ids, len(painting_ids)))
+    ordered_ids = randomize_painting_ids(painting_ids, artist_by_id)
     session = LearningRecord(
         session_id=str(uuid4()),
         category=category,
