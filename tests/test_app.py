@@ -146,7 +146,7 @@ class LanguageLearningAppTests(unittest.TestCase):
                     conversations[0]["response"],
                     "Ich fahre heute zur Arbeit.",
                 )
-                self.assertEqual(conversations[0]["model"], "gpt-5-nano")
+                self.assertEqual(conversations[0]["model"], "gpt-6-luna")
                 self.assertEqual(
                     [
                         widget.label
@@ -155,7 +155,9 @@ class LanguageLearningAppTests(unittest.TestCase):
                     ],
                     ["Saved conversations"],
                 )
-                self.assertEqual(create.call_args.kwargs["model"], "gpt-5-nano")
+                self.assertEqual(create.call_args.kwargs["model"], "gpt-6-luna")
+                self.assertEqual(create.call_args.kwargs["reasoning"], {"effort": "low"})
+                self.assertEqual(create.call_args.kwargs["text"], {"verbosity": "low"})
 
         self.assertFalse(app.exception)
 
@@ -435,7 +437,15 @@ class LanguageLearningAppTests(unittest.TestCase):
                         )
                         self.assertEqual(
                             create.call_args.kwargs["model"],
-                            "gpt-4o-mini",
+                            "gpt-6-luna",
+                        )
+                        self.assertEqual(
+                            create.call_args.kwargs["reasoning"],
+                            {"effort": "low"},
+                        )
+                        self.assertEqual(
+                            create.call_args.kwargs["text"],
+                            {"verbosity": "low"},
                         )
                         self.assertIn(
                             entry.german_text,
@@ -894,6 +904,7 @@ class LanguageLearningAppTests(unittest.TestCase):
         app.run()
 
         supported_models = [
+            "gpt-6-luna",
             "gpt-4o-mini",
             "gpt-5-mini",
             "gpt-5-nano",
@@ -905,13 +916,50 @@ class LanguageLearningAppTests(unittest.TestCase):
         self.assertTrue(all(widget.options == supported_models for widget in models))
         self.assertEqual(
             [widget.value for widget in models],
-            ["gpt-4o-mini", "gpt-5-nano"],
+            ["gpt-6-luna", "gpt-6-luna"],
         )
         self.assertFalse(
             any(widget.label == "Custom model ID" for widget in app.text_input)
         )
-        self.assertEqual(app.session_state["free_talk_model"], "gpt-4o-mini")
-        self.assertEqual(app.session_state["free_talk_translation_model"], "gpt-5-nano")
+        self.assertEqual(app.session_state["free_talk_model"], "gpt-6-luna")
+        self.assertEqual(app.session_state["free_talk_translation_model"], "gpt-6-luna")
+
+    def test_example_sentence_model_selectors_default_to_gpt_6_luna(self):
+        for page, model_key in (
+            ("pages/learning.py", "learning_example_model"),
+            ("pages/words_only.py", "words_only_example_model"),
+        ):
+            with self.subTest(page=page):
+                app = AppTest.from_file(APP_PATH).switch_page(page).run()
+                self.assertEqual(app.session_state[model_key], "gpt-6-luna")
+                if page == "pages/learning.py":
+                    next(
+                        button
+                        for button in app.button
+                        if button.label == "Start Lesson"
+                    ).click().run()
+                else:
+                    next(
+                        button
+                        for button in app.button
+                        if button.label == "Start quiz"
+                    ).click().run()
+                self.assertEqual(
+                    [
+                        widget.value
+                        for widget in app.selectbox
+                        if widget.label == "Reasoning effort"
+                    ],
+                    ["low"],
+                )
+                self.assertEqual(
+                    [
+                        widget.value
+                        for widget in app.selectbox
+                        if widget.label == "Text verbosity"
+                    ],
+                    ["low"],
+                )
 
     def test_word_button_loads_audio_for_exact_inventory_match(self):
         app = AppTest.from_file(APP_PATH).run()
@@ -1033,8 +1081,10 @@ class LanguageLearningAppTests(unittest.TestCase):
 
         self.assertFalse(app.exception)
         create.assert_called_once()
-        self.assertEqual(create.call_args.kwargs["model"], "gpt-4o-mini")
+        self.assertEqual(create.call_args.kwargs["model"], "gpt-6-luna")
         self.assertEqual(create.call_args.kwargs["max_output_tokens"], 500)
+        self.assertEqual(create.call_args.kwargs["reasoning"], {"effort": "low"})
+        self.assertEqual(create.call_args.kwargs["text"], {"verbosity": "low"})
         self.assertEqual(create.call_args.kwargs["instructions"], INSTRUCTION_TEMPLATE)
         self.assertEqual(
             create.call_args.kwargs["input"][-1]["content"],
@@ -1150,6 +1200,16 @@ class LanguageLearningAppTests(unittest.TestCase):
             models[0].select("gpt-5.1").run()
             next(
                 widget
+                for widget in app.selectbox
+                if widget.label == "Reasoning effort"
+            ).select("high").run()
+            next(
+                widget
+                for widget in app.selectbox
+                if widget.label == "Text verbosity"
+            ).select("medium").run()
+            next(
+                widget
                 for widget in app.number_input
                 if widget.label == "Maximum output tokens"
             ).set_value(700).run()
@@ -1161,8 +1221,20 @@ class LanguageLearningAppTests(unittest.TestCase):
             )
             self.assertEqual(app.session_state["free_talk_model"], "gpt-5.1")
             self.assertEqual(app.session_state["free_talk_max_output_tokens"], 700)
+            self.assertEqual(app.session_state["free_talk_reasoning_effort"], "high")
+            self.assertEqual(app.session_state["free_talk_verbosity"], "medium")
             models = [widget for widget in app.selectbox if widget.label == "Model"]
             models[1].select("gpt-5.5").run()
+            reasoning_efforts = [
+                widget
+                for widget in app.selectbox
+                if widget.label == "Reasoning effort"
+            ]
+            reasoning_efforts[1].select("medium").run()
+            verbosities = [
+                widget for widget in app.selectbox if widget.label == "Text verbosity"
+            ]
+            verbosities[1].select("high").run()
             next(
                 widget
                 for index, widget in enumerate(app.number_input)
@@ -1255,8 +1327,24 @@ class LanguageLearningAppTests(unittest.TestCase):
         self.assertEqual(create.call_count, 4)
         self.assertEqual(create.call_args_list[0].kwargs["model"], "gpt-5.1")
         self.assertEqual(create.call_args_list[0].kwargs["max_output_tokens"], 700)
+        self.assertEqual(
+            create.call_args_list[0].kwargs["reasoning"],
+            {"effort": "high"},
+        )
+        self.assertEqual(
+            create.call_args_list[0].kwargs["text"],
+            {"verbosity": "medium"},
+        )
         self.assertEqual(create.call_args_list[1].kwargs["model"], "gpt-5.5")
         self.assertEqual(create.call_args_list[1].kwargs["max_output_tokens"], 900)
+        self.assertEqual(
+            create.call_args_list[1].kwargs["reasoning"],
+            {"effort": "medium"},
+        )
+        self.assertEqual(
+            create.call_args_list[1].kwargs["text"],
+            {"verbosity": "high"},
+        )
         self.assertEqual(
             create.call_args_list[1].kwargs["input"][-1]["content"],
             "Dziś jadę do miasta.",
@@ -1388,8 +1476,8 @@ class LanguageLearningAppTests(unittest.TestCase):
             "{first_chat_output}",
             app.session_state["free_talk_translation_context"],
         )
-        self.assertEqual(app.session_state["free_talk_model"], "gpt-4o-mini")
-        self.assertEqual(app.session_state["free_talk_translation_model"], "gpt-5-nano")
+        self.assertEqual(app.session_state["free_talk_model"], "gpt-6-luna")
+        self.assertEqual(app.session_state["free_talk_translation_model"], "gpt-6-luna")
         self.assertEqual(len(app.session_state["free_talk_categories"]), 10)
         category_buttons = [
             button

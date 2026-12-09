@@ -1,5 +1,17 @@
 [
   {
+    "timestamp": "2026-12-09T12:08:40+00:00",
+    "model": "gpt-6-luna",
+    "request": "Ich finde diese Film gut.",
+    "response": "1. **Ocena tłumaczenia**  \nTłumaczenie jest niepoprawne gramatycznie i nie oddaje w pełni znaczenia oryginału. *Film* jest rodzaju męskiego, a po *finden* występuje biernik, dlatego należy użyć *diesen Film*, nie *diese Film*. Ponadto *gut* znaczy „dobry”, a „bardzo ciekawy” to *sehr interessant*.\n\n2. **Poprawne tłumaczenie**  \nIch finde diesen Film sehr interessant.\n\n3. **Alternatywne tłumaczenia**  \nDieser Film ist meiner Meinung nach sehr interessant.  \nIch halte diesen Film für sehr interessant.\n\n4. **Lista końcowa**\n\nwords_output = [\"ich\", \"finden\", \"dieser\", \"der Film\", \"sehr\", \"interessant\", \"sein\", \"mein\", \"die Meinung\", \"nach\", \"halten\", \"für\"]"
+  },
+  {
+    "timestamp": "2026-12-09T11:50:28+00:00",
+    "model": "gpt-6-luna",
+    "request": "Im Stadtzenturm, nächste den Banhof, ist es ein klein Cafe.",
+    "response": ""
+  },
+  {
     "timestamp": "2026-12-07T09:27:00+00:00",
     "model": "gpt-4o-mini",
     "request": "Polen ist ein schön Land und Polnische sprechen Polnisch.",

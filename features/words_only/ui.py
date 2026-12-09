@@ -20,10 +20,16 @@ from services.conversation_storage import append_generated_response
 from shared.config import (
     DEFAULT_EXAMPLE_SENTENCE_INSTRUCTIONS,
     DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_REASONING_EFFORT,
+    DEFAULT_TEXT_VERBOSITY,
     DEFAULT_TRANSLATION_MODE,
     LANGUAGE_LEVELS,
     MODEL_OPTIONS,
+    REASONING_EFFORT_HELP,
+    REASONING_EFFORT_OPTIONS,
     SAVED_EXAMPLE_SENTENCES_FILE,
+    TEXT_VERBOSITY_HELP,
+    TEXT_VERBOSITY_OPTIONS,
     TRANSLATION_MODES,
 )
 
@@ -323,6 +329,18 @@ def render_words_only(dictionary: DictionaryDatabase) -> None:
         st.session_state["words_only_example_model"] = MODEL_OPTIONS[0]
     elif st.session_state["words_only_example_model"] not in MODEL_OPTIONS:
         st.session_state["words_only_example_model"] = MODEL_OPTIONS[0]
+    if (
+        st.session_state.get("words_only_example_reasoning_effort")
+        not in REASONING_EFFORT_OPTIONS
+    ):
+        st.session_state["words_only_example_reasoning_effort"] = (
+            DEFAULT_REASONING_EFFORT
+        )
+    if (
+        st.session_state.get("words_only_example_verbosity")
+        not in TEXT_VERBOSITY_OPTIONS
+    ):
+        st.session_state["words_only_example_verbosity"] = DEFAULT_TEXT_VERBOSITY
     if "words_only_example_max_output_tokens" not in st.session_state:
         st.session_state["words_only_example_max_output_tokens"] = 1000
     if "words_only_example_instructions" not in st.session_state:
@@ -714,6 +732,18 @@ def render_words_only_quiz(
         step=100,
         key="words_only_example_max_output_tokens",
     )
+    st.selectbox(
+        "Reasoning effort",
+        REASONING_EFFORT_OPTIONS,
+        key="words_only_example_reasoning_effort",
+        help=REASONING_EFFORT_HELP,
+    )
+    st.selectbox(
+        "Text verbosity",
+        TEXT_VERBOSITY_OPTIONS,
+        key="words_only_example_verbosity",
+        help=TEXT_VERBOSITY_HELP,
+    )
     if st.button("Generate example sentence", key="words_only_generate_sentence"):
         api_key = os.getenv("OPENAI_API_KEY")
         if not api_key:
@@ -745,6 +775,10 @@ def render_words_only_quiz(
                                 "words_only_example_max_output_tokens"
                             ]
                         ),
+                        reasoning_effort=st.session_state[
+                            "words_only_example_reasoning_effort"
+                        ],
+                        verbosity=st.session_state["words_only_example_verbosity"],
                     )
                 except APIError as error:
                     st.error(f"OpenAI API request failed: {error}")

@@ -21,12 +21,18 @@ from shared.config import (
     DEFAULT_CHAT_1_PROMPT_TEMPLATE,
     DEFAULT_INSTRUCTIONS_TEMPLATE,
     DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_REASONING_EFFORT,
+    DEFAULT_TEXT_VERBOSITY,
     DEFAULT_TRANSLATION_MODEL,
     DEFAULT_TRANSLATION_MODE,
     LANGUAGE_LEVELS,
     MODEL_OPTIONS,
     PROJECT_DIR,
+    REASONING_EFFORT_HELP,
+    REASONING_EFFORT_OPTIONS,
     SAVED_CONVERSATIONS_FILE,
+    TEXT_VERBOSITY_HELP,
+    TEXT_VERBOSITY_OPTIONS,
     TRANSLATION_INSTRUCTION_FILES,
     TRANSLATION_INSTRUCTION_VERSION,
     TRANSLATION_MODEL_DEFAULT_VERSION,
@@ -183,10 +189,16 @@ def restart_free_talk(dictionary: DictionaryDatabase) -> None:
     )
     st.session_state["free_talk_model"] = MODEL_OPTIONS[0]
     st.session_state["free_talk_max_output_tokens"] = DEFAULT_MAX_OUTPUT_TOKENS
+    st.session_state["free_talk_reasoning_effort"] = DEFAULT_REASONING_EFFORT
+    st.session_state["free_talk_verbosity"] = DEFAULT_TEXT_VERBOSITY
     st.session_state["free_talk_translation_model"] = DEFAULT_TRANSLATION_MODEL
     st.session_state["free_talk_translation_max_output_tokens"] = (
         DEFAULT_MAX_OUTPUT_TOKENS
     )
+    st.session_state["free_talk_translation_reasoning_effort"] = (
+        DEFAULT_REASONING_EFFORT
+    )
+    st.session_state["free_talk_translation_verbosity"] = DEFAULT_TEXT_VERBOSITY
     st.session_state["free_talk_generation_usage"] = None
     st.session_state["free_talk_review_usage"] = None
     st.session_state["free_talk_words_output"] = []
@@ -204,10 +216,14 @@ def restart_free_talk(dictionary: DictionaryDatabase) -> None:
 def queue_sentence_generation(dictionary: DictionaryDatabase) -> None:
     model = st.session_state["free_talk_model"]
     max_output_tokens = st.session_state["free_talk_max_output_tokens"]
+    reasoning_effort = st.session_state["free_talk_reasoning_effort"]
+    verbosity = st.session_state["free_talk_verbosity"]
     restart_free_talk(dictionary)
     if model in MODEL_OPTIONS:
         st.session_state["free_talk_model"] = model
     st.session_state["free_talk_max_output_tokens"] = max_output_tokens
+    st.session_state["free_talk_reasoning_effort"] = reasoning_effort
+    st.session_state["free_talk_verbosity"] = verbosity
     st.session_state["free_talk_generate_sentence_pending"] = True
 
 
@@ -311,10 +327,20 @@ def render_free_talk(dictionary: DictionaryDatabase) -> None:
     if "free_talk_max_output_tokens" not in st.session_state:
         st.session_state["free_talk_max_output_tokens"] = DEFAULT_MAX_OUTPUT_TOKENS
     if (
+        st.session_state.get("free_talk_reasoning_effort")
+        not in REASONING_EFFORT_OPTIONS
+    ):
+        st.session_state["free_talk_reasoning_effort"] = DEFAULT_REASONING_EFFORT
+    if st.session_state.get("free_talk_verbosity") not in TEXT_VERBOSITY_OPTIONS:
+        st.session_state["free_talk_verbosity"] = DEFAULT_TEXT_VERBOSITY
+    if (
         st.session_state.get("free_talk_translation_model_default_version")
         != TRANSLATION_MODEL_DEFAULT_VERSION
     ):
-        if st.session_state.get("free_talk_translation_model") == MODEL_OPTIONS[0]:
+        if st.session_state.get("free_talk_translation_model") in (
+            "gpt-4o-mini",
+            "gpt-5-nano",
+        ):
             st.session_state["free_talk_translation_model"] = (
                 DEFAULT_TRANSLATION_MODEL
             )
@@ -328,6 +354,20 @@ def render_free_talk(dictionary: DictionaryDatabase) -> None:
     if "free_talk_translation_max_output_tokens" not in st.session_state:
         st.session_state["free_talk_translation_max_output_tokens"] = (
             DEFAULT_MAX_OUTPUT_TOKENS
+        )
+    if (
+        st.session_state.get("free_talk_translation_reasoning_effort")
+        not in REASONING_EFFORT_OPTIONS
+    ):
+        st.session_state["free_talk_translation_reasoning_effort"] = (
+            DEFAULT_REASONING_EFFORT
+        )
+    if (
+        st.session_state.get("free_talk_translation_verbosity")
+        not in TEXT_VERBOSITY_OPTIONS
+    ):
+        st.session_state["free_talk_translation_verbosity"] = (
+            DEFAULT_TEXT_VERBOSITY
         )
     if "free_talk_generation_usage" not in st.session_state:
         st.session_state["free_talk_generation_usage"] = None
@@ -362,6 +402,10 @@ def render_free_talk(dictionary: DictionaryDatabase) -> None:
                         max_output_tokens=int(
                             st.session_state["free_talk_max_output_tokens"]
                         ),
+                        reasoning_effort=st.session_state[
+                            "free_talk_reasoning_effort"
+                        ],
+                        verbosity=st.session_state["free_talk_verbosity"],
                     )
                 except APIError as error:
                     st.session_state["free_talk_generation_error"] = (
@@ -452,6 +496,18 @@ def render_free_talk(dictionary: DictionaryDatabase) -> None:
             step=100,
             key="free_talk_max_output_tokens",
         )
+        st.selectbox(
+            "Reasoning effort",
+            REASONING_EFFORT_OPTIONS,
+            key="free_talk_reasoning_effort",
+            help=REASONING_EFFORT_HELP,
+        )
+        st.selectbox(
+            "Text verbosity",
+            TEXT_VERBOSITY_OPTIONS,
+            key="free_talk_verbosity",
+            help=TEXT_VERBOSITY_HELP,
+        )
         st.text_area(
             "Additional instructions",
             key="free_talk_context",
@@ -498,6 +554,18 @@ def render_free_talk(dictionary: DictionaryDatabase) -> None:
             max_value=32768,
             step=100,
             key="free_talk_translation_max_output_tokens",
+        )
+        st.selectbox(
+            "Reasoning effort",
+            REASONING_EFFORT_OPTIONS,
+            key="free_talk_translation_reasoning_effort",
+            help=REASONING_EFFORT_HELP,
+        )
+        st.selectbox(
+            "Text verbosity",
+            TEXT_VERBOSITY_OPTIONS,
+            key="free_talk_translation_verbosity",
+            help=TEXT_VERBOSITY_HELP,
         )
         st.text_area(
             "Additional instructions for translation check",
@@ -590,7 +658,6 @@ def render_free_talk(dictionary: DictionaryDatabase) -> None:
             elif not review_model:
                 st.error("Enter a model ID before sending a message.")
             else:
-                conversation = [{"role": "user", "content": translation}]
                 instructions = st.session_state[
                     "free_talk_translation_context"
                 ].strip()
@@ -603,8 +670,14 @@ def render_free_talk(dictionary: DictionaryDatabase) -> None:
                             api_key=api_key,
                             model=review_model,
                             instructions=instructions,
-                            input=conversation,
+                            input=[{"role": "user", "content": translation}],
                             max_output_tokens=int(review_max_output_tokens),
+                            reasoning_effort=st.session_state[
+                                "free_talk_translation_reasoning_effort"
+                            ],
+                            verbosity=st.session_state[
+                                "free_talk_translation_verbosity"
+                            ],
                         )
                     except APIError as error:
                         st.error(f"OpenAI API request failed: {error}")

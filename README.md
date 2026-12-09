@@ -31,9 +31,10 @@ The sidebar lets you choose Spanish or German and navigate to Learning,
 Memory, Words Only, or Free Talk. Memory presents Polish–German flashcards in
 six columns; flipping a card records it as trained, and clicking its German
 side reveals compact audio controls. Free Talk lets
-you choose an OpenAI model, set the maximum response tokens, edit or restore the
-default tutor instructions, and chat while tracking response status, incomplete
-reason, reasoning tokens, and output tokens. Chat 2 defaults to `gpt-5-nano`
+you choose an OpenAI model, set the maximum response tokens, reasoning effort,
+and text verbosity, edit or restore the default tutor instructions, and chat
+while tracking response status, incomplete
+reason, reasoning tokens, and output tokens. Chat 2 defaults to `gpt-6-luna`
 and automatically saves each request and response to
 `saved_conversations.txt`; saved conversations are available in its settings.
 Learning presents every word in a selected level/category in sequence, with its
