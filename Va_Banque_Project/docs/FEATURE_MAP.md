@@ -4,7 +4,7 @@
 | --- | --- | --- | --- |
 | General-purpose OpenAI chat with persistent prompt history | Free Chat → Flexible GPT | `features/free_chat/` | OpenAI Responses API, `.data/free_chat_prompts.json` |
 | Placeholder | Polish Kings | `pages/polish_kings.py` | `components/placeholder.py` |
-| Placeholder | Chemical Elements Table | `pages/chemical_elements_table.py` | `components/placeholder.py` |
+| Browse the periodic table and inspect element properties, applications, compounds, minerals and their images, alloys, isotopes, and records | Chemical Elements Table | `features/chemical_elements/`, `pages/chemical_elements_table.py` | `elements_database.xlsx`, SQLite cache in `.data/chemical_elements.sqlite3`, `G:\Minerals` |
 | Placeholder | United States of America | `pages/united_states_of_america.py` | `components/placeholder.py` |
 | Quiz paintings, browse a category in Learn, upload paintings with chat-assisted field entry, browse and filter inventory, archive deletions, save history, and chat about an artwork | Paintings (World) | `features/paintings_world/` | `paintings_world_final.xlsx`, `G:\Paintings_World`, `G:\Paintings_World_Bin`, OpenAI Responses API |
 | Placeholder | Paintings (Poland) | `pages/paintings_poland.py` | `components/placeholder.py` |

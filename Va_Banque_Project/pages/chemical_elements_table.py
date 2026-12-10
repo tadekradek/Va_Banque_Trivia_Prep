@@ -1,4 +1,4 @@
-from components.placeholder import render_placeholder
+from features.chemical_elements.ui import render
 
 
-render_placeholder("Chemical Elements Table")
+render()

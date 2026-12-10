@@ -8,6 +8,17 @@
   under the Free Chat navigation group calls `features/free_chat/`.
   Placeholder pages use the shared
   `components/placeholder.py` renderer.
+- Chemical Elements Table imports the root `elements_database.xlsx` workbook
+  into a feature-owned SQLite database under `.data/`. The importer preserves
+  worksheet columns, adds verified primary/foreign keys and query indexes, and
+  capitalizes element-name fields and rebuilds the database when the workbook
+  content or importer schema changes. Its data module exposes element and
+  relationship queries; its UI renders the 18-group periodic table and opens
+  fixed-size element detail dialogs. Mineral-name buttons resolve normalized
+  image filenames from `G:\Minerals`; opening an image temporarily replaces
+  the element dialog, which reopens on the Minerals tab when the image closes.
+  Bounded image
+  loading and rendering are shared through `components/image_display.py`.
 - Flexible GPT uses the shared OpenAI settings and Responses API with initially
   blank context and instructions. Its current conversation is session-scoped;
   each submitted prompt and completed response is persisted for browsing and

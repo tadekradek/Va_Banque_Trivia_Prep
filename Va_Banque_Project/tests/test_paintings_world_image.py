@@ -65,3 +65,17 @@ def test_large_image_is_scaled_to_frame(tmp_path) -> None:
 
     with Image.open(BytesIO(b64decode(encoded_image))) as result:
         assert result.size == (800, 450)
+
+
+def test_image_can_be_scaled_to_a_feature_specific_bound(tmp_path) -> None:
+    image_path = tmp_path / "large.png"
+    Image.new("RGB", (2760, 1080)).save(image_path)
+
+    _, encoded_image = _load_display_image(
+        str(image_path),
+        image_path.stat().st_mtime_ns,
+        (1380, 540),
+    )
+
+    with Image.open(BytesIO(b64decode(encoded_image))) as result:
+        assert result.size == (1380, 540)

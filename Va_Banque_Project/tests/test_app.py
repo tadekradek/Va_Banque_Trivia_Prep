@@ -10,7 +10,6 @@ from features.paintings_world import ui as paintings_world_ui
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 PAGES = [
     ("polish_kings.py", "Polish Kings"),
-    ("chemical_elements_table.py", "Chemical Elements Table"),
     ("united_states_of_america.py", "United States of America"),
     ("paintings_poland.py", "Paintings (Poland)"),
     ("dates_in_polish_history.py", "Dates in Polish History"),
@@ -34,7 +33,12 @@ def test_placeholder_page(filename, title):
 
 
 def test_paintings_world_page_loads():
-    app = AppTest.from_file(APP_PATH).run()
+    app = (
+        AppTest.from_file(APP_PATH)
+        .run()
+        .switch_page("pages/paintings_world.py")
+        .run()
+    )
     assert not app.exception
     assert app.title[0].value == "Paintings (World)"
     assert [tab.label for tab in app.tabs] == [
@@ -165,7 +169,12 @@ def test_successful_upload_resets_form_and_shows_toast(monkeypatch):
         "add_painting",
         lambda *_args, **_kwargs: SimpleNamespace(painting_id="42"),
     )
-    app = AppTest.from_file(APP_PATH).run()
+    app = (
+        AppTest.from_file(APP_PATH)
+        .run()
+        .switch_page("pages/paintings_world.py")
+        .run()
+    )
     app.session_state["paintings_world_tabs"] = "Upload database"
     app.run()
 

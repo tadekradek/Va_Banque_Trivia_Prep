@@ -23,12 +23,15 @@ page = st.navigation(
             st.Page(
                 "pages/paintings_world.py",
                 title="Paintings (World)",
-                default=True,
             ),
             st.Page("pages/paintings_poland.py", title="Paintings (Poland)"),
             st.Page("pages/music_trivia.py", title="Music Trivia"),
+            st.Page(
+                "pages/chemical_elements_table.py",
+                title="Chemical Elements Table",
+                default=True,
+            ),
             st.Page("pages/polish_kings.py", title="Polish Kings"),
-            st.Page("pages/chemical_elements_table.py", title="Chemical Elements Table"),
             st.Page("pages/united_states_of_america.py", title="United States of America"),
             st.Page("pages/dates_in_polish_history.py", title="Dates in Polish History"),
             st.Page("pages/around_the_world_map.py", title="Around the World Map"),
@@ -58,6 +61,12 @@ st.markdown(
         width: 100%;
         border-radius: 12px;
         text-align: left;
+    }
+    [data-testid="stSidebarNav"] a[data-testid="stSidebarNavLink"][href*="paintings_world"],
+    [data-testid="stSidebarNav"] a[data-testid="stSidebarNavLink"][href*="music_trivia"] {
+        border: 4px solid #f4c20d !important;
+        border-radius: 12px;
+        box-shadow: inset 0 0 0 1px #9a7600;
     }
     .stButton button[kind="primary"] {
         background-color: #35c76f;

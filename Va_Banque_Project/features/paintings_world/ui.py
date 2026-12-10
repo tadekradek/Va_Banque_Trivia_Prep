@@ -1,6 +1,4 @@
 import ast
-import base64
-from io import BytesIO
 import os
 import time
 import zipfile
@@ -10,8 +8,12 @@ from xml.etree import ElementTree
 import streamlit as st
 from dotenv import load_dotenv
 from openai import APIError
-from PIL import Image, ImageOps
 
+from components.image_display import (
+    fit_image as _fit_image,
+    load_display_image as _load_display_image,
+    render_bounded_image,
+)
 from features.paintings_world.data import (
     Painting,
     load_painting_images,
@@ -76,13 +78,6 @@ _UPLOAD_IMAGE_WIDGET_GENERATION_KEY = (
 )
 _UPLOAD_RESET_PENDING_KEY = "paintings_world_upload_reset_pending"
 _UPLOAD_MAX_OUTPUT_TOKENS = 800
-_IMAGE_MAX_SIZE = (800, 600)
-_IMAGE_MIME_TYPES = {
-    "BMP": "image/bmp",
-    "JPEG": "image/jpeg",
-    "PNG": "image/png",
-    "WEBP": "image/webp",
-}
 _FEEDBACK_STYLE = """
 <style>
 .paintings-world-feedback {
@@ -162,36 +157,6 @@ _FEEDBACK_STYLE = """
 }
 </style>
 """
-
-
-def _fit_image(image: Image.Image) -> Image.Image:
-    return _fit_oriented_image(ImageOps.exif_transpose(image))
-
-
-def _fit_oriented_image(image: Image.Image) -> Image.Image:
-    fitted_image = image.copy()
-    fitted_image.thumbnail(_IMAGE_MAX_SIZE, Image.Resampling.LANCZOS)
-    return fitted_image
-
-
-@st.cache_data(show_spinner=False)
-def _load_display_image(
-    image_path: str,
-    modified_at_ns: int,
-) -> tuple[str, str]:
-    del modified_at_ns
-    with Image.open(image_path) as source:
-        image_format = source.format or "JPEG"
-        oriented_image = ImageOps.exif_transpose(source)
-        fitted_image = _fit_oriented_image(oriented_image)
-        output = BytesIO()
-        save_options = {"quality": 90} if image_format.upper() == "JPEG" else {}
-        fitted_image.save(output, format=image_format, **save_options)
-    mime_type = _IMAGE_MIME_TYPES.get(image_format.upper())
-    if mime_type is None:
-        raise ValueError(f"Unsupported painting image format: {image_format}")
-    encoded_image = base64.b64encode(output.getvalue()).decode("ascii")
-    return mime_type, encoded_image
 
 
 def _render_feedback(status: str | None, displayed_at: float | None) -> None:
@@ -769,25 +734,15 @@ def _render_painting_image(
     *,
     centered: bool = False,
 ) -> bool:
-    try:
-        mime_type, encoded_image = _load_display_image(
-            str(image_path),
-            image_path.stat().st_mtime_ns,
-        )
-    except (OSError, ValueError, KeyError) as error:
-        st.error(f"Could not prepare painting image {painting_id}: {error}")
-        return False
     frame_class = "paintings-world-image-frame"
     if centered:
         frame_class += " paintings-world-image-frame-centered"
-    st.markdown(
-        f'<div class="{frame_class}">'
-        f'<img src="data:{mime_type};base64,{encoded_image}" '
-        f'alt="Painting {painting_id}">'
-        "</div>",
-        unsafe_allow_html=True,
+    return render_bounded_image(
+        image_path,
+        f"Painting {painting_id}",
+        frame_class=frame_class,
+        error_prefix=f"Could not prepare painting image {painting_id}",
     )
-    return True
 
 
 @st.dialog("Painting", width=900, dismissible=True)
