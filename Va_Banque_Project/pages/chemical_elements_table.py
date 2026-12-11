@@ -1,4 +1,4 @@
-from features.chemical_elements.ui import render
+from features.chemical_elements.navigation import render
 
 
 render()

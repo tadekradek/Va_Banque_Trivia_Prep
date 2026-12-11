@@ -84,8 +84,4 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-with st.sidebar:
-    st.title("Va Banque Trivia Prep")
-    st.caption("Practice and study one topic at a time.")
-
 page.run()

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import unicodedata
 from html import escape
 from pathlib import Path
+import re
 
 import streamlit as st
 
@@ -10,7 +12,9 @@ from components.image_display import render_bounded_image
 from features.chemical_elements.data import (
     ensure_database,
     get_element_connections,
+    get_element_inventory_properties,
     get_elements,
+    get_element_wikipedia_url,
 )
 
 
@@ -18,7 +22,6 @@ _SELECTED_ELEMENT_KEY = "chemical_elements_selected_atomic_number"
 _SELECTED_FAMILIES_KEY = "chemical_elements_selected_families"
 _BUTTON_HEIGHT_KEY = "chemical_elements_button_height"
 _BUTTON_WIDTH_KEY = "chemical_elements_button_width"
-_FAMILY_SCALE_KEY = "chemical_elements_family_scale"
 _ACTIVE_ELEMENT_DIALOG_KEY = "chemical_elements_active_element_dialog"
 _ACTIVE_ELEMENT_TAB_KEY = "chemical_elements_active_element_tab"
 _MINERAL_IMAGE_SELECTION_KEY = "chemical_elements_selected_mineral_image_id"
@@ -31,6 +34,15 @@ _ELEMENT_CONNECTION_ROW_HEIGHT = 44
 _MINERAL_IMAGE_MAX_SIZE = (1380, 540)
 _MINERAL_IMAGE_EXTENSIONS = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 _SUPERSCRIPT_DIGITS = str.maketrans("0123456789", "⁰¹²³⁴⁵⁶⁷⁸⁹")
+_ISOTOPE_MASS_NUMBER_PATTERN = re.compile(r"^([A-Z][a-z]?)-(\d+)")
+_HAZARD_ICONS = (
+    ("Toksyczność", "toksyczność", "☠"),
+    ("Łatwopalność", "łatwopalność", "🔥"),
+    ("Wybuchowość", "wybuchowość", "💥"),
+    ("Żrącość", "żrącość", "🧪"),
+    ("Radioaktywność", "radioaktywność", "☢"),
+    ("Reaktywność", "reaktywność", "⚡"),
+)
 _CATEGORY_STYLES = {
     "metal alkaliczny": ("alkali-metal", "#ff6b6b", "#000000"),
     "metal ziem alkalicznych": ("alkaline-earth-metal", "#ffa94d", "#000000"),
@@ -44,16 +56,16 @@ _CATEGORY_STYLES = {
     "aktynowiec": ("actinide", "#ff922b", "#000000"),
 }
 _CATEGORY_LABELS = {
-    "metal alkaliczny": "Alkali metals",
-    "metal ziem alkalicznych": "Alkaline earth metals",
-    "metal przejściowy": "Transition metals",
-    "metal bloku p": "Post-transition metals",
-    "półmetal": "Metalloids",
-    "niemetal": "Other nonmetals",
-    "fluorowiec": "Halogens",
-    "gaz szlachetny": "Noble gases",
-    "lantanowiec": "Lanthanides",
-    "aktynowiec": "Actinides",
+    "metal alkaliczny": "Metale alkaliczne",
+    "metal ziem alkalicznych": "Metale ziem alkalicznych",
+    "metal przejściowy": "Metale przejściowe",
+    "metal bloku p": "Metale bloku p",
+    "półmetal": "Półmetale",
+    "niemetal": "Pozostałe niemetale",
+    "fluorowiec": "Halogeny",
+    "gaz szlachetny": "Gazy szlachetne",
+    "lantanowiec": "Lantanowce",
+    "aktynowiec": "Aktynowce",
 }
 
 
@@ -76,13 +88,13 @@ def _clear_family_selection() -> None:
     st.session_state[_SELECTED_FAMILIES_KEY] = ()
 
 
-def _render_display_settings() -> tuple[int, int, float]:
+def _render_display_settings() -> tuple[int, int]:
     with st.sidebar.expander("Chemical table settings", expanded=False):
         button_height = st.slider(
             "Element button height (px)",
             min_value=28,
             max_value=512,
-            value=40,
+            value=104,
             step=2,
             key=_BUTTON_HEIGHT_KEY,
         )
@@ -90,21 +102,11 @@ def _render_display_settings() -> tuple[int, int, float]:
             "Element button width (px)",
             min_value=28,
             max_value=512,
-            value=40,
+            value=82,
             step=2,
             key=_BUTTON_WIDTH_KEY,
         )
-        family_scale = st.slider(
-            "Selected-family size multiplier",
-            min_value=1.0,
-            max_value=2.0,
-            value=1.2,
-            step=0.05,
-            format="%.2f",
-            help="Selected families expand while the table grows to prevent overlap.",
-            key=_FAMILY_SCALE_KEY,
-        )
-    return button_height, button_width, family_scale
+    return button_height, button_width
 
 
 def _normalize_mineral_name(name: str) -> str:
@@ -125,7 +127,7 @@ def _get_mineral_image_paths() -> dict[str, Path]:
     }
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=1)
 def _cached_mineral_image_paths(
     directory: str,
     modified_at_ns: int,
@@ -152,22 +154,93 @@ def _render_styles(
     selected_families: tuple[str, ...],
     button_height: int,
     button_width: int,
-    family_scale: float,
+    *,
+    quiz_mode: bool = False,
 ) -> None:
-    unselected_button_width = 100 / family_scale
     table_width_px = button_width * 19.5
     atomic_number_font_size = min(button_height * 0.22, 14)
-    symbol_font_size = min(button_height * 0.52, 30)
+    symbol_font_size = min(button_height * 0.65, 38)
     element_name_font_size = min(button_height * 0.16, 10)
-    category_rules = "\n".join(
-        f'.st-key-chemical-periodic-table '
-        f'[class*="st-key-chemical-element-{slug}-"] button '
-        f'{{ background-color: {background} !important; '
-        f'border-color: {border} !important; }}'
-        for slug, background, border in _CATEGORY_STYLES.values()
+    category_rules = []
+    if not quiz_mode:
+        for category, (slug, background, border) in _CATEGORY_STYLES.items():
+            if selected_families and category not in selected_families:
+                continue
+            element_selector = (
+                ".st-key-chemical-periodic-table "
+                f'[class*="st-key-chemical-element-{slug}-"] button'
+            )
+            category_rules.append(
+                f"{element_selector}, {element_selector}:hover {{ "
+                f"background-color: {background} !important; "
+                f"border-color: {border} !important; "
+                "color: #000000 !important; opacity: 1 !important; }"
+            )
+    category_rules = "\n".join(category_rules)
+    quiz_table_rules = ""
+    if quiz_mode:
+        quiz_table_rules = """
+        .st-key-chemical-periodic-table-canvas {
+            position: relative;
+        }
+        .st-key-chemical-periodic-table .stButton button,
+        .st-key-chemical-periodic-table .stButton button:hover {
+            background-color: #ffffff !important;
+            color: #ffffff !important;
+        }
+        .st-key-chemical-periodic-table button:disabled {
+            background-color: #ffffff !important;
+            color: #ffffff !important;
+            opacity: 1 !important;
+        }
+        """
+    table_selectors = (".st-key-chemical-periodic-table",)
+    table_button_selector = ", ".join(
+        f"{selector} .stButton" for selector in table_selectors
+    )
+    table_button_container_selector = ", ".join(
+        f"{selector} .stButton > div:first-child"
+        for selector in table_selectors
+    )
+    table_button_span_selector = ", ".join(
+        f"{selector} .stButton > div:first-child > span"
+        for selector in table_selectors
+    )
+    table_button_inner_span_selector = ", ".join(
+        f"{selector} .stButton > div:first-child > span > span"
+        for selector in table_selectors
+    )
+    table_button_element_selector = ", ".join(
+        f"{selector} .stButton button" for selector in table_selectors
+    )
+    table_button_paragraph_selector = ", ".join(
+        f"{selector} .stButton button p" for selector in table_selectors
+    )
+    table_button_first_paragraph_selector = ", ".join(
+        f"{selector} .stButton button p:first-of-type"
+        for selector in table_selectors
+    )
+    table_button_second_paragraph_selector = ", ".join(
+        f"{selector} .stButton button p:nth-of-type(2)"
+        for selector in table_selectors
+    )
+    table_button_last_paragraph_selector = ", ".join(
+        f"{selector} .stButton button p:last-of-type"
+        for selector in table_selectors
+    )
+    table_horizontal_block_selector = ", ".join(
+        f"{selector} [data-testid=\"stHorizontalBlock\"]"
+        for selector in table_selectors
+    )
+    table_element_container_selector = ", ".join(
+        f"{selector} [data-testid=\"stElementContainer\"]"
+        for selector in table_selectors
+    )
+    table_vertical_block_selector = ", ".join(
+        f"{selector} [data-testid=\"stVerticalBlock\"]"
+        for selector in table_selectors
     )
     family_filter_rules = []
-    family_highlight_rules = []
     for category, (slug, background, border) in _CATEGORY_STYLES.items():
         filter_selector = (
             ".st-key-chemical-family-filters "
@@ -178,45 +251,27 @@ def _render_styles(
             f"border-color: {border} !important; }}"
         )
 
-        element_selector = (
-            ".st-key-chemical-periodic-table "
-            f'[class*="st-key-chemical-element-{slug}-"]'
-        )
-        if category in selected_families:
-            family_highlight_rules.append(
-                f"{element_selector} {{ filter: saturate(1.5) "
-                "brightness(0.88); }"
-                f"{element_selector} button {{ "
-                "width: 100% !important; "
-                f"height: {button_height * family_scale:.1f}px !important; "
-                f"min-height: {button_height * family_scale:.1f}px !important; "
-                "box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.95), "
-                "0 0.35rem 0.45rem rgba(0, 0, 0, 0.75), "
-                "inset 0 0 0 1px #000000 !important; }"
-            )
-        elif selected_families:
-            family_highlight_rules.append(
-                f"{element_selector} {{ opacity: 0.22; "
-                "filter: saturate(0.2) brightness(1.35); }"
-            )
-
-    table_expansion_rules = ""
-    if selected_families:
-        table_expansion_rules = (
-            ".st-key-chemical-periodic-table { "
-            f"width: {table_width_px * family_scale:.1f}px !important; "
-            "max-width: none !important; }"
-            ".st-key-chemical-periodic-table .stButton button { "
-            f"width: {unselected_button_width:.2f}% !important; "
-            f"height: {button_height}px !important; "
-            f"min-height: {button_height}px !important; }}"
-        )
+    table_shading_rules = ""
+    if selected_families and not quiz_mode:
+        table_shading_rules = """
+        .st-key-chemical-periodic-table
+        [class*="st-key-chemical-element-"] button,
+        .st-key-chemical-periodic-table
+        [class*="st-key-chemical-element-"] button:hover {
+            background-color: #e5e7eb !important;
+            border-color: #9ca3af !important;
+            color: #6b7280 !important;
+            filter: none !important;
+            opacity: 1 !important;
+        }
+        """
 
     selected_filter_rules = "\n".join(
         ".st-key-chemical-family-filters "
         f'[class*="st-key-chemical-family-filter-'
         f'{_CATEGORY_STYLES[category][0]}"] button[kind="primary"] '
-        "{ filter: saturate(1.5) brightness(0.88); "
+        "{ border: 4px solid #ffd400 !important; "
+        "filter: saturate(1.5) brightness(0.88); "
         "box-shadow: inset 0 0 0 2px #ffffff, 0 3px 8px "
         "rgba(0, 0, 0, 0.35) !important; }"
         for category in selected_families
@@ -225,10 +280,21 @@ def _render_styles(
         f"""
         <style>
         .st-key-chemical-periodic-table-scroll {{
+            position: relative;
             width: 100% !important;
             max-width: 100% !important;
             overflow-x: auto !important;
             overflow-y: hidden;
+        }}
+        {table_horizontal_block_selector} {{
+            gap: 0 !important;
+        }}
+        {table_element_container_selector} {{
+            margin: 0 !important;
+            padding: 0 !important;
+        }}
+        {table_vertical_block_selector} {{
+            gap: 0 !important;
         }}
         .st-key-chemical-periodic-table {{
             width: {table_width_px:.1f}px !important;
@@ -236,21 +302,19 @@ def _render_styles(
             margin-left: 0 !important;
             margin-right: auto !important;
         }}
-        .st-key-chemical-periodic-table .stButton {{
+        {table_button_selector} {{
             width: 100%;
         }}
-        .st-key-chemical-periodic-table .stButton > div:first-child {{
+        {table_button_container_selector} {{
             display: flex;
             justify-content: center;
             width: 100%;
         }}
-        .st-key-chemical-periodic-table
-        .stButton > div:first-child > span,
-        .st-key-chemical-periodic-table
-        .stButton > div:first-child > span > span {{
+        {table_button_span_selector},
+        {table_button_inner_span_selector} {{
             width: 100%;
         }}
-        .st-key-chemical-periodic-table .stButton button {{
+        {table_button_element_selector} {{
             position: relative;
             width: 100% !important;
             height: {button_height}px !important;
@@ -262,8 +326,10 @@ def _render_styles(
             box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
         }}
         .st-key-chemical-family-filters .stButton button {{
-            height: auto !important;
-            min-height: 1.4rem !important;
+            box-sizing: border-box !important;
+            height: 2.8rem !important;
+            min-height: 2.8rem !important;
+            max-height: 2.8rem !important;
             padding: 0.1rem 0.15rem !important;
             border: 1px solid #000000 !important;
             border-radius: 0 !important;
@@ -272,44 +338,70 @@ def _render_styles(
             font-weight: 800 !important;
             line-height: 1 !important;
             white-space: normal;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }}
+        .st-key-chemical-family-filters
+        .st-key-chemical_family_filters_reset button {{
+            background-color: #ffffff !important;
+            color: #000000 !important;
+            font-weight: 800 !important;
         }}
         .st-key-chemical-family-filters {{
             gap: 0.1rem !important;
         }}
         .st-key-chemical-family-filters
+        [data-testid="stMarkdownContainer"] {{
+            margin-bottom: 0 !important;
+        }}
+        .st-key-chemical-family-filters
         [data-testid="stMarkdownContainer"] p {{
-            margin: 0 0 0.2rem !important;
+            margin: 0 0 0.65rem !important;
             font-size: 0.9rem;
             line-height: 1.1;
         }}
         .st-key-chemical-family-filters .stButton button p {{
             margin: 0 !important;
             line-height: 1 !important;
+            font-weight: 800 !important;
         }}
-        .st-key-chemical-periodic-table .stButton button p {{
+        .st-key-chemical-family-filters
+        .st-key-chemical-family-filter-alkaline-earth-metal
+        .stButton button p {{
+            width: 100%;
+            text-align: center;
+        }}
+        .st-key-chemical-family-filters
+        .st-key-chemical_family_filters_reset button p {{
+            color: #000000 !important;
+            font-weight: 800 !important;
+        }}
+        {table_button_paragraph_selector} {{
             position: absolute;
             margin: 0 !important;
             line-height: 1.05;
             font-weight: 700;
             white-space: normal;
         }}
-        .st-key-chemical-periodic-table .stButton button p:first-of-type {{
+        {table_button_first_paragraph_selector} {{
             top: 0.12rem;
             left: 0.2rem;
             text-align: left;
             font-size: {atomic_number_font_size:.1f}px;
             font-weight: 900;
         }}
-        .st-key-chemical-periodic-table .stButton button p:nth-of-type(2) {{
+        {table_button_second_paragraph_selector} {{
             top: 50%;
             left: 0;
             width: 100%;
             transform: translateY(-50%);
             text-align: center;
             font-size: {symbol_font_size:.1f}px;
-            font-weight: 900;
+            font-weight: 900 !important;
+            -webkit-text-stroke: 0.5px currentColor;
         }}
-        .st-key-chemical-periodic-table .stButton button p:last-of-type {{
+        {table_button_last_paragraph_selector} {{
             right: 0.1rem;
             bottom: 0.12rem;
             left: 0.1rem;
@@ -329,7 +421,7 @@ def _render_styles(
             border-bottom: 1px solid rgba(255, 255, 255, 0.5);
         }}
         .st-key-chemical-period-rows,
-        .st-key-chemical-f-block-rows {{
+        [class*="st-key-chemical-f-block-rows"] {{
             gap: 0 !important;
         }}
         .chemical-period-number {{
@@ -339,6 +431,43 @@ def _render_styles(
             align-items: center;
             justify-content: center;
             font-weight: 700;
+            text-align: center;
+        }}
+        .chemical-period-group-legend {{
+            position: relative;
+                width: 100%;
+            height: 2.6rem;
+            box-sizing: border-box;
+            margin: 0 auto;
+                color: #ffffff;
+                font-size: 0.75rem;
+                font-weight: 900;
+            line-height: 1;
+        }}
+        .chemical-period-group-legend-period,
+        .chemical-period-group-legend-group {{
+            position: absolute;
+            white-space: nowrap;
+        }}
+        .chemical-period-group-legend-period {{
+            bottom: 0;
+            left: 50%;
+            transform: translateX(-50%);
+        }}
+        .chemical-period-group-legend-group {{
+            top: 0.1rem;
+            right: auto;
+            left: calc(50% + 1.2rem);
+        }}
+        .chemical-f-block-label {{
+            display: flex;
+            min-height: 2.2rem;
+            align-items: center;
+            justify-content: center;
+            color: #ffffff;
+            font-size: 1.1rem;
+            font-weight: 900;
+            line-height: 1.1;
             text-align: center;
         }}
         .st-key-chemical-periodic-table .stButton button[kind="primary"] {{
@@ -472,8 +601,13 @@ def _render_styles(
         }}
         .chemical-overview-field {{
             display: grid;
-            grid-template-rows: 3rem 4rem;
+            grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+            grid-template-rows: minmax(3rem, auto);
             margin-bottom: 0.4rem;
+            overflow: visible;
+            border: 3px solid #000000;
+            border-radius: 0;
+            box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
         }}
         .chemical-overview-label,
         .chemical-overview-value {{
@@ -481,9 +615,14 @@ def _render_styles(
             align-items: center;
             justify-content: flex-start;
             box-sizing: border-box;
+            height: auto;
+            min-height: 3rem;
+            min-width: 0;
+            overflow: visible;
             overflow-wrap: anywhere;
             padding: 0.35rem 0.65rem;
             text-align: left;
+            white-space: normal;
         }}
         .chemical-overview-label {{
             background: #25415d;
@@ -498,11 +637,163 @@ def _render_styles(
             font-weight: 700;
             line-height: 1.3;
         }}
+        .chemical-element-summary-card {{
+            position: relative;
+            display: block;
+            box-sizing: border-box;
+            overflow: visible;
+            padding: 1rem;
+            border: 3px solid #000000;
+            border-radius: 0;
+            box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55);
+            color: #111111;
+            text-align: center;
+            container-type: inline-size;
+        }}
+        .chemical-element-summary-metadata {{
+            position: absolute;
+            top: 1rem;
+            right: 1.5rem;
+            left: 1.5rem;
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            font-weight: 800;
+            line-height: 4rem;
+            white-space: nowrap;
+        }}
+        .chemical-element-summary-mass {{
+            font-size: 2rem;
+        }}
+        .chemical-element-summary-number {{
+            font-size: 4rem;
+            line-height: 1;
+        }}
+        .chemical-element-summary-symbol {{
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: clamp(20rem, 56cqw, 44rem);
+            font-weight: 900;
+            line-height: 0.85;
+        }}
+        .chemical-element-summary-name {{
+            position: absolute;
+            right: 1rem;
+            bottom: 1.5rem;
+            left: 1rem;
+            font-size: clamp(6rem, 16cqw, 12rem);
+            font-weight: 700;
+            line-height: 1.1;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            text-align: center;
+        }}
+        .chemical-element-summary-info {{
+            position: absolute;
+            top: 5.1rem;
+            right: 1.5rem;
+            z-index: 2;
+            display: flex;
+            width: 44%;
+            flex-direction: column;
+            align-items: flex-end;
+            gap: 0.3rem;
+            text-align: right;
+        }}
+        .chemical-element-summary-configuration {{
+            overflow-wrap: anywhere;
+            font-size: clamp(2rem, 5cqw, 3.6rem);
+            line-height: 1.2;
+        }}
+        .chemical-element-summary-valency,
+        .chemical-element-summary-isotopes {{
+            font-size: clamp(2rem, 5cqw, 3.6rem);
+            line-height: 1.2;
+        }}
+        .chemical-element-summary-valency {{
+            font-weight: 700;
+        }}
+        .chemical-element-summary-hazards {{
+            display: flex;
+            flex-direction: row;
+            flex-wrap: nowrap;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 0.15rem;
+        }}
+        .chemical-element-hazard-icon {{
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: clamp(2rem, 5cqw, 4rem) !important;
+            font-weight: 700;
+            line-height: 1;
+            text-shadow: 0 0 0.2px currentColor;
+            -webkit-text-stroke: 0.2px currentColor;
+            filter: contrast(1.05) saturate(1.05);
+            cursor: help;
+        }}
+        .chemical-element-summary-tooltip {{
+            cursor: help;
+        }}
+        .chemical-element-summary-metadata
+        .chemical-element-summary-tooltip,
+        .chemical-element-summary-info
+        .chemical-element-summary-tooltip,
+        .chemical-element-summary-hazards
+        .chemical-element-summary-tooltip {{
+            position: relative;
+        }}
+        .chemical-element-summary-tooltip::after {{
+            position: absolute;
+            bottom: calc(100% + 0.65rem);
+            left: 50%;
+            z-index: 10000;
+            width: max-content;
+            max-width: min(30rem, calc(100vw - 2rem));
+            padding: 0.75rem 1rem;
+            transform: translateX(-50%);
+            border: 1px solid #ffffff;
+            background: #111827;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+            color: #ffffff;
+            content: attr(data-tooltip);
+            font-size: 1.1rem;
+            font-weight: 700;
+            line-height: 1.35;
+            text-align: left;
+            white-space: normal;
+            opacity: 0;
+            visibility: hidden;
+            pointer-events: none;
+        }}
+        .chemical-element-summary-tooltip:hover::after,
+        .chemical-element-summary-tooltip:focus-visible::after {{
+            opacity: 1;
+            visibility: visible;
+        }}
+        .chemical-element-summary-metadata
+        .chemical-element-summary-tooltip::after {{
+            top: calc(100% + 0.5rem);
+            bottom: auto;
+        }}
+        .chemical-element-hazard-present {{
+            color: #b91c1c;
+        }}
+        .chemical-element-hazard-absent {{
+            filter: grayscale(1);
+            opacity: 0.38;
+        }}
+        .chemical-element-hazard-unknown {{
+            opacity: 0.45;
+        }}
+        {table_shading_rules}
         {category_rules}
-        {table_expansion_rules}
+        {quiz_table_rules}
         {"\n".join(family_filter_rules)}
         {selected_filter_rules}
-        {"\n".join(family_highlight_rules)}
         </style>
         """,
         unsafe_allow_html=True,
@@ -512,13 +803,6 @@ def _render_styles(
 def _render_family_filters(selected_families: tuple[str, ...]) -> None:
     with st.sidebar.container(key="chemical-family-filters"):
         st.markdown("**Families**")
-        if selected_families:
-            st.button(
-                "Clear selection",
-                key="chemical_family_filters_reset",
-                on_click=_clear_family_selection,
-                use_container_width=True,
-            )
         categories = tuple(_CATEGORY_LABELS.items())
         for row_start in range(0, len(categories), 2):
             columns = st.columns(2, gap="small")
@@ -543,6 +827,12 @@ def _render_family_filters(selected_families: tuple[str, ...]) -> None:
                             on_click=_toggle_family,
                             args=(category,),
                         )
+        st.button(
+            "Clear selection",
+            key="chemical_family_filters_reset",
+            on_click=_clear_family_selection,
+            use_container_width=True,
+        )
 
 
 def _element_category(element: dict[str, object]) -> str:
@@ -552,31 +842,62 @@ def _element_category(element: dict[str, object]) -> str:
 def _render_element_button(
     element: dict[str, object],
     selected_atomic_number: int | None,
+    *,
+    quiz_mode: bool = False,
+    quiz_locked: bool = False,
+    on_element_click: Callable[[int], None] | None = None,
 ) -> bool:
     atomic_number = int(element["Z"])
     category = _element_category(element)
     slug = _CATEGORY_STYLES.get(category, ("other", "#e5e7eb", "#6b7280"))[0]
-    with st.container(key=f"chemical-element-{slug}-{atomic_number}"):
-        return st.button(
+    container_key = (
+        f"chemical-quiz-element-{atomic_number}"
+        if quiz_mode
+        else f"chemical-element-{slug}-{atomic_number}"
+    )
+    button_label = (
+        ""
+        if quiz_mode
+        else (
             f"**{atomic_number}**\n\n**{element['symbol']}**\n\n"
-            f"{element['nazwa_pl']}",
-            key=f"chemical_elements_element_{atomic_number}",
-            help=str(element["nazwa_pl"]),
-            type=(
-                "primary"
-                if atomic_number == selected_atomic_number
-                else "secondary"
+            f"{element['nazwa_pl']}"
+        )
+    )
+    click_handler = on_element_click if quiz_mode else _select_element
+    with st.container(
+        key=container_key
+    ):
+        return st.button(
+            button_label,
+            key=(
+                f"chemical-quiz-button-{atomic_number}"
+                if quiz_mode
+                else f"chemical_elements_element_{atomic_number}"
             ),
+            help=None if quiz_mode else str(element["nazwa_pl"]),
+            type=(
+                "secondary"
+                if quiz_mode
+                else (
+                    "primary"
+                    if atomic_number == selected_atomic_number
+                    else "secondary"
+                )
+            ),
+            disabled=quiz_locked,
             use_container_width=True,
-            on_click=_select_element,
+            on_click=click_handler,
             args=(atomic_number,),
         )
 
 
-def _render_periodic_table(
+def build_periodic_table_layout(
     elements: tuple[dict[str, object], ...],
-    selected_atomic_number: int | None,
-) -> int | None:
+) -> tuple[
+    dict[tuple[int, int], dict[str, object]],
+    tuple[dict[str, object], ...],
+    tuple[dict[str, object], ...],
+]:
     positions: dict[tuple[int, int], dict[str, object]] = {}
     lanthanides = []
     actinides = []
@@ -597,13 +918,32 @@ def _render_periodic_table(
                 positions[(period, 3)] = element
             else:
                 actinides.append(element)
+    return positions, tuple(lanthanides), tuple(actinides)
+
+
+def _render_periodic_table(
+    elements: tuple[dict[str, object], ...],
+    selected_atomic_number: int | None,
+    *,
+    quiz_mode: bool = False,
+    quiz_locked: bool = False,
+    on_element_click: Callable[[int], None] | None = None,
+) -> int | None:
+    positions, lanthanides, actinides = build_periodic_table_layout(elements)
 
     column_widths = [1.5] + [1.0] * 18
     clicked_atomic_number = None
     with st.container(key="chemical-periodic-table"):
         with st.container(key="chemical-group-index-main"):
             group_columns = st.columns(column_widths, gap=None)
-            group_columns[0].caption("Period")
+            group_columns[0].markdown(
+                '<div class="chemical-period-group-legend">'
+                '<span class="chemical-period-group-legend-period">'
+                'Okres</span>'
+                '<span class="chemical-period-group-legend-group">'
+                'Grupa</span></div>',
+                unsafe_allow_html=True,
+            )
             for group, column in enumerate(group_columns[1:], start=1):
                 column.caption(str(group))
 
@@ -621,77 +961,347 @@ def _render_periodic_table(
                             if _render_element_button(
                                 element,
                                 selected_atomic_number,
+                                quiz_mode=quiz_mode,
+                                quiz_locked=quiz_locked,
+                                on_element_click=on_element_click,
                             ):
                                 clicked_atomic_number = int(element["Z"])
 
         with st.container(key="chemical-f-block-rows"):
-            for label, series in (
-                ("Lanthanides", lanthanides),
-                ("Actinides", actinides),
+            for label_key, label, series in (
+                ("lanthanides", "Lantanowce", lanthanides),
+                ("actinides", "Aktynowce", actinides),
             ):
                 with st.container(
-                    key=f"chemical-group-index-{label.lower()}"
+                    key=f"chemical-group-index-{label_key}"
                 ):
                     group_columns = st.columns(column_widths, gap=None)
                     for group, column in enumerate(group_columns[1:], start=1):
                         column.caption(str(group))
                 series_columns = st.columns(column_widths, gap=None)
-                series_columns[0].caption(label)
+                if not quiz_mode:
+                    series_columns[0].markdown(
+                        f'<div class="chemical-f-block-label">'
+                        f'{escape(label)}</div>',
+                        unsafe_allow_html=True,
+                    )
                 for group, element in enumerate(series, start=4):
                     with series_columns[group]:
-                        if _render_element_button(element, selected_atomic_number):
+                        if _render_element_button(
+                            element,
+                            selected_atomic_number,
+                            quiz_mode=quiz_mode,
+                            quiz_locked=quiz_locked,
+                            on_element_click=on_element_click,
+                        ):
                             clicked_atomic_number = int(element["Z"])
     return clicked_atomic_number
+
+
+def render_quiz_periodic_table(
+    elements: tuple[dict[str, object], ...],
+    *,
+    on_element_click: Callable[[int], None] | None = None,
+    quiz_locked: bool = False,
+    highlighted_number: int | None = None,
+    render_overlay: Callable[[], None] | None = None,
+) -> None:
+    _render_styles((), 104, 82, quiz_mode=True)
+    if highlighted_number is not None:
+        highlighted_rule = f"""
+        <style>
+        .st-key-chemical-periodic-table
+        .st-key-chemical-quiz-element-{highlighted_number}
+        .stButton button,
+        .st-key-chemical-periodic-table
+        .st-key-chemical-quiz-element-{highlighted_number}
+        .stButton button:hover,
+        .st-key-chemical-periodic-table
+        .st-key-chemical-quiz-element-{highlighted_number}
+        .stButton button:disabled {{
+            background-color: #ffca28 !important;
+            border: 4px solid #111111 !important;
+            box-shadow: 0 0 0 3px #ffffff, 0 0 0 6px #ffca28 !important;
+            opacity: 1 !important;
+            filter: none !important;
+        }}
+        </style>
+        """
+        st.markdown(highlighted_rule, unsafe_allow_html=True)
+    with st.container(key="chemical-periodic-table-scroll"):
+        with st.container(key="chemical-periodic-table-canvas"):
+            _render_periodic_table(
+                elements,
+                None,
+                quiz_mode=True,
+                quiz_locked=quiz_locked,
+                on_element_click=on_element_click,
+            )
+            if render_overlay is not None:
+                render_overlay()
 
 
 def _format_value(value: object) -> str:
     return "Not recorded" if value is None or value == "" else str(value)
 
 
-def _render_overview(element: dict[str, object]) -> None:
-    properties = (
-        ("Atomic Number", element.get("Z")),
-        ("Atomic Mass (u)", element.get("masa_atomowa_u")),
-        ("Period", element.get("okres")),
-        ("Group Number", element.get("grupa")),
-        ("Group", element.get("nazwa_grupy")),
-        (
-            "Category",
-            _CATEGORY_LABELS.get(
-                str(element.get("kategoria")),
-                element.get("kategoria"),
-            ),
-        ),
-        ("Color", element.get("barwa")),
-        ("Latin Name", element.get("nazwa_lac")),
-        ("Name Origin", element.get("pochodzenie_nazwy")),
-        ("Discovery Year", element.get("rok_odkrycia")),
-        ("Toxicity", element.get("toksycznosc")),
-        ("Radioactive", element.get("promieniotworczy")),
-        ("Synthetic", element.get("syntetyczny")),
-        ("English name", element.get("nazwa_en")),
-        ("Character", element.get("charakter")),
-        ("Block", element.get("blok")),
-        ("Electronegativity", element.get("elektroujemnosc")),
-        ("Melting point (C)", element.get("t_topnienia_C")),
-        ("Boiling point (C)", element.get("t_wrzenia_C")),
-        ("Density (g/cm3)", element.get("gestosc_g_cm3")),
-        ("State at 20 C", element.get("stan_skupienia_20C")),
-        ("Flame color", element.get("barwa_plomienia")),
-        ("Discoverer", element.get("odkrywca")),
-        ("Biological role", element.get("rola_biologiczna")),
+def _format_overview_value(
+    value: object,
+    *,
+    hide_polish_unknowns: bool = False,
+) -> str | None:
+    formatted_value = _format_value(value)
+    normalized_value = formatted_value.strip().casefold()
+    if hide_polish_unknowns and normalized_value in {"brak danych", "nieznany"}:
+        return None
+    if normalized_value == "not recorded":
+        return "n/a"
+    return formatted_value
+
+
+def _is_recorded_value(value: object) -> bool:
+    normalized_value = str(value or "").strip().casefold()
+    return normalized_value not in {"", "not recorded"}
+
+
+def _is_known_since_antiquity(value: object) -> bool:
+    normalized_value = str(value or "").casefold()
+    return any(
+        marker in normalized_value
+        for marker in ("ancient", "antiquity", "starożyt", "starozyt")
     )
-    columns = st.columns(4)
-    items_per_column = len(properties) // len(columns)
-    for column_index, column in enumerate(columns):
-        start = column_index * items_per_column
+
+
+def _parse_hazard_value(value: str) -> tuple[str, str]:
+    if not value.strip():
+        return "unknown", ""
+
+    status, separator, details = value.partition(";")
+    normalized_status = status.strip().casefold()
+    if normalized_status.startswith(("tak", "yes")):
+        state = "present"
+        detail = (
+            details.strip()
+            if separator
+            else status[3:].strip(" \t:,-()")
+        )
+    elif normalized_status.startswith("nie"):
+        state = "absent"
+        detail = (
+            details.strip()
+            if separator
+            else status[3:].strip(" \t:,-()")
+        )
+    else:
+        state = "unknown"
+        detail = value.strip()
+    return state, detail
+
+
+def _format_isotope(
+    isotope: dict[str, object],
+    element_symbol: str,
+) -> tuple[int, str]:
+    isotope_name = str(isotope.get("izotop") or "")
+    match = _ISOTOPE_MASS_NUMBER_PATTERN.match(isotope_name)
+    if match is None:
+        raise ValueError(
+            f"Could not read the isotope mass number from {isotope_name!r}."
+        )
+    isotope_symbol, mass_number_text = match.groups()
+    if isotope_symbol != element_symbol:
+        raise ValueError(
+            f"Isotope {isotope_name!r} does not match element "
+            f"{element_symbol!r}."
+        )
+    mass_number = int(mass_number_text)
+    return mass_number, f"{mass_number_text.translate(_SUPERSCRIPT_DIGITS)}{element_symbol}"
+
+
+def _render_element_summary(
+    element: dict[str, object],
+    inventory_properties: dict[str, str],
+    isotopes: tuple[dict[str, object], ...],
+) -> None:
+    atomic_number = int(element["Z"])
+    symbol = str(element["symbol"])
+    name = str(element["nazwa_pl"])
+    atomic_mass = _format_value(element.get("masa_atomowa_u"))
+    if atomic_mass != "Not recorded":
+        atomic_mass = f"{atomic_mass}u"
+
+    category = _element_category(element)
+    background = _CATEGORY_STYLES.get(
+        category,
+        ("other", "#e5e7eb", "#6b7280"),
+    )[1]
+    isotope_labels = tuple(
+        formatted_isotope
+        for _, formatted_isotope in sorted(
+            _format_isotope(isotope, symbol) for isotope in isotopes
+        )
+    )
+    isotope_row = (
+        '<div class="chemical-element-summary-isotopes '
+        'chemical-element-summary-tooltip" '
+        'data-tooltip="Izotopy" aria-label="Izotopy" tabindex="0">'
+        f'{escape(", ".join(isotope_labels))}</div>'
+        if isotope_labels
+        else ""
+    )
+
+    hazard_icons = []
+    for label, property_name, icon in _HAZARD_ICONS:
+        state, detail = _parse_hazard_value(
+            inventory_properties.get(property_name, "")
+        )
+        if state != "present":
+            continue
+        tooltip = f"{label} - {detail}" if detail else label
+        escaped_tooltip = escape(tooltip, quote=True)
+        hazard_icons.append(
+            f'<span class="chemical-element-hazard-icon '
+            f'chemical-element-hazard-present '
+            f'chemical-element-summary-tooltip" '
+            f'data-tooltip="{escaped_tooltip}" '
+            f'aria-label="{escaped_tooltip}" role="img" tabindex="0">'
+            f"{icon}</span>"
+        )
+
+    synthetic_value = str(element.get("syntetyczny") or "")
+    synthetic_state, synthetic_detail = _parse_hazard_value(synthetic_value)
+    if synthetic_state == "present" or synthetic_value.strip().casefold() in {
+        "true",
+        "1",
+        "synthetic",
+        "syntetyczny",
+    }:
+        synthetic_tooltip = (
+            f"Syntetyczny - {synthetic_detail}"
+            if synthetic_detail
+            else "Syntetyczny"
+        )
+        escaped_synthetic_tooltip = escape(synthetic_tooltip, quote=True)
+        hazard_icons.append(
+            '<span class="chemical-element-hazard-icon '
+            'chemical-element-hazard-present '
+            'chemical-element-summary-tooltip" '
+            f'data-tooltip="{escaped_synthetic_tooltip}" '
+            f'aria-label="{escaped_synthetic_tooltip}" '
+            'role="img" tabindex="0">⚗</span>'
+        )
+
+    valency = _format_value(inventory_properties.get("wartościowość"))
+    show_valency = not (
+        category == "gaz szlachetny"
+        and valency.strip().replace(",", ".") in {"0", "0.0"}
+    )
+    escaped_valency = escape(valency)
+    valency_row = (
+        '<div class="chemical-element-summary-valency '
+        'chemical-element-summary-tooltip" '
+        'data-tooltip="Wartościowość" aria-label="Wartościowość" '
+        f'tabindex="0">{escaped_valency}</div>'
+        if show_valency
+        else ""
+    )
+    configuration = _format_value(
+        inventory_properties.get("konfiguracja elektronowa")
+    )
+    escaped_configuration = escape(configuration)
+    st.markdown(
+        f'<div class="chemical-element-summary-card" '
+        f'style="width:100%;height:760px;'
+        f'background-color:{background}">'
+        f'<div class="chemical-element-summary-metadata">'
+        f'<span class="chemical-element-summary-number '
+        f'chemical-element-summary-tooltip" '
+        f'data-tooltip="Liczba atomowa" aria-label="Liczba atomowa" '
+        f'tabindex="0">{atomic_number}</span>'
+        f'<span class="chemical-element-summary-mass '
+        f'chemical-element-summary-tooltip" '
+        f'data-tooltip="Masa atomowa" aria-label="Masa atomowa" '
+        f'tabindex="0">{escape(atomic_mass)}</span></div>'
+        f'<div class="chemical-element-summary-symbol">{escape(symbol)}</div>'
+        f'<div class="chemical-element-summary-name">{escape(name)}</div>'
+        f'<div class="chemical-element-summary-info">'
+        f'<div class="chemical-element-summary-configuration '
+        f'chemical-element-summary-tooltip" '
+        f'data-tooltip="Skrócona konfiguracja elektronowa" '
+        f'aria-label="Skrócona konfiguracja elektronowa" tabindex="0">'
+        f'{escaped_configuration}</div>'
+        f"{valency_row}"
+        f"{isotope_row}"
+        f'<div class="chemical-element-summary-hazards" '
+        f'aria-label="Element safety indicators">'
+        f'{"".join(hazard_icons)}</div></div>'
+        "</div>",
+        unsafe_allow_html=True,
+    )
+
+
+def _render_overview(
+    element: dict[str, object],
+) -> None:
+    discoverer = element.get("odkrywca")
+    left_properties = [
+        ("Łacińska nazwa", element.get("nazwa_lac")),
+        ("Angielska nazwa", element.get("nazwa_en")),
+        ("Blok", element.get("blok")),
+        ("Elektroujemność", element.get("elektroujemnosc")),
+        ("Temperatura topnienia (°C)", element.get("t_topnienia_C")),
+        ("Temperatura wrzenia (°C)", element.get("t_wrzenia_C")),
+        ("Gęstość (g/cm³)", element.get("gestosc_g_cm3")),
+        ("Rok odkrycia", element.get("rok_odkrycia")),
+    ]
+    if _is_recorded_value(discoverer) and not _is_known_since_antiquity(
+        discoverer
+    ):
+        left_properties.append(("Odkrywca", discoverer))
+    biological_role = element.get("rola_biologiczna")
+    if _is_recorded_value(biological_role):
+        left_properties.append(("Rola biologiczna", biological_role))
+
+    category = _CATEGORY_LABELS.get(
+        str(element.get("kategoria")),
+        element.get("kategoria"),
+    )
+    right_properties = [
+        ("Okres", element.get("okres")),
+        ("Grupa", element.get("grupa")),
+        ("Charakter", element.get("charakter")),
+        ("Kategoria", category),
+        ("Nazwa grupy", element.get("nazwa_grupy")),
+        ("Kolor", element.get("barwa")),
+    ]
+    flame_color = element.get("barwa_plomienia")
+    if _is_recorded_value(flame_color):
+        right_properties.append(("Barwa płomienia", flame_color))
+    right_properties.append(
+        ("Stan skupienia w 20°C", element.get("stan_skupienia_20C"))
+    )
+
+    columns = st.columns(2)
+    for column, properties, side in zip(
+        columns,
+        (left_properties, right_properties),
+        ("left", "right"),
+    ):
         with column:
-            for label, value in properties[start : start + items_per_column]:
+            for label, value in properties:
+                formatted_value = _format_overview_value(
+                    value,
+                    hide_polish_unknowns=side == "right",
+                )
+                if formatted_value is None:
+                    continue
                 st.markdown(
                     '<div class="chemical-overview-field">'
-                    f'<div class="chemical-overview-label">{escape(label)}</div>'
-                    f'<div class="chemical-overview-value">'
-                    f'{escape(_format_value(value))}</div>'
+                    f'<div class="chemical-overview-label" '
+                    f'title="{escape(label, quote=True)}">{escape(label)}</div>'
+                    f'<div class="chemical-overview-value" '
+                    f'title="{escape(formatted_value, quote=True)}">'
+                    f'{escape(formatted_value)}</div>'
                     "</div>",
                     unsafe_allow_html=True,
                 )
@@ -736,7 +1346,7 @@ def _render_mineral_inventory(
     minerals: tuple[dict[str, object], ...],
 ) -> None:
     if not minerals:
-        st.caption("No minerals or ores are recorded for this element.")
+        st.caption("Brak zarejestrowanych minerałów ani rud dla tego pierwiastka.")
         return
 
     image_paths = _get_mineral_image_paths()
@@ -781,7 +1391,7 @@ def _render_mineral_inventory(
                 if st.button(
                     mineral_name,
                     key=f"chemical_mineral_image_{mineral_id}",
-                    help=f"Show image for {mineral_name}",
+                    help=f"Pokaż zdjęcie minerału: {mineral_name}",
                 ):
                     st.session_state[_ACTIVE_ELEMENT_TAB_KEY] = "Minerals"
                     st.session_state[_MINERAL_IMAGE_SELECTION_KEY] = mineral_id
@@ -819,39 +1429,57 @@ def _render_interesting_facts(element: dict[str, object]) -> None:
     if facts:
         st.markdown("\n".join(f"- {fact}" for fact in facts))
     else:
-        st.caption("No interesting facts are recorded.")
+        st.caption("Brak zapisanych ciekawostek dotyczących tego pierwiastka.")
 
 
-def _render_selected_element(element: dict[str, object]) -> None:
-    atomic_number = int(element["Z"])
-    connections = get_element_connections(atomic_number)
+def _render_selected_element(
+    element: dict[str, object],
+    connections: dict[str, tuple[dict[str, object], ...]],
+    inventory_properties: dict[str, str],
+) -> None:
+    tab_labels = {
+        "Overview": "Ogólne",
+        "Interesting facts": "Ciekawostki",
+        "Applications": "Zastosowania",
+        "Compounds": "Związki chemiczne",
+        "Minerals": "Minerały",
+        "Alloys": "Stopy",
+        "Isotopes": "Izotopy",
+        "Notable records": "Rekordy",
+    }
+    active_tab = str(st.session_state.get(_ACTIVE_ELEMENT_TAB_KEY, "Overview"))
     tabs = st.tabs(
-        [
-            "Overview",
-            "Interesting facts",
-            "Applications",
-            "Compounds",
-            "Minerals",
-            "Alloys",
-            "Isotopes",
-            "Notable records",
-        ],
-        default=str(st.session_state.get(_ACTIVE_ELEMENT_TAB_KEY, "Overview")),
+        list(tab_labels.values()),
+        default=tab_labels.get(active_tab, "Ogólne"),
+        on_change="rerun",
     )
     with tabs[0]:
-        _render_overview(element)
+        if tabs[0].open:
+            summary_column, details_column = st.columns([1, 2], gap="medium")
+            with summary_column:
+                _render_element_summary(
+                    element,
+                    inventory_properties,
+                    connections["isotopes"],
+                )
+            with details_column:
+                with st.container(
+                    height=760,
+                    key="chemical-element-overview-scroll",
+                ):
+                    _render_overview(element)
     with tabs[1]:
         _render_interesting_facts(element)
     with tabs[2]:
         _render_records(
             connections["applications"],
-            "No applications are recorded for this element.",
+            "Brak zarejestrowanych zastosowań tego pierwiastka.",
             hidden_columns=frozenset({"Z", "symbol", "pierwiastek"}),
         )
     with tabs[3]:
         _render_records(
             connections["compounds"],
-            "No compounds are recorded for this element.",
+            "Brak zarejestrowanych związków tego pierwiastka.",
             table_height=_ELEMENT_CONNECTION_TABLE_HEIGHT,
         )
     with tabs[4]:
@@ -859,19 +1487,19 @@ def _render_selected_element(element: dict[str, object]) -> None:
     with tabs[5]:
         _render_records(
             connections["alloys"],
-            "No alloys are recorded for this element.",
+            "Brak zarejestrowanych stopów tego pierwiastka.",
             table_height=_ELEMENT_CONNECTION_TABLE_HEIGHT,
         )
     with tabs[6]:
         _render_records(
             connections["isotopes"],
-            "No isotope information is recorded for this element.",
+            "Brak informacji o izotopach tego pierwiastka.",
             hidden_columns=frozenset({"Z"}),
         )
     with tabs[7]:
         _render_records(
             connections["records"],
-            "No notable records are recorded for this element.",
+            "Brak rekordów dotyczących tego pierwiastka.",
             hidden_columns=frozenset({"Z", "symbol", "pierwiastek"}),
         )
 
@@ -904,36 +1532,76 @@ def _show_mineral_image_dialog(
     def show_mineral_image() -> None:
         if image_path is None:
             st.error(
-                f"No image found for {mineral_name} in "
+                f"Nie znaleziono zdjęcia minerału {mineral_name} w "
                 f"{_MINERAL_IMAGE_DIRECTORY}."
             )
         else:
             render_bounded_image(
                 image_path,
-                f"Mineral {mineral_name}",
+                f"Minerał: {mineral_name}",
                 frame_class="chemical-mineral-image-frame",
-                error_prefix=f"Could not prepare mineral image {mineral_name}",
+                error_prefix=(
+                    f"Nie można przygotować zdjęcia minerału {mineral_name}"
+                ),
                 max_size=_MINERAL_IMAGE_MAX_SIZE,
             )
 
     show_mineral_image()
 
 
-def _show_element_dialog(element: dict[str, object]) -> None:
+def _show_element_dialog(
+    element: dict[str, object],
+    *,
+    on_dismiss: Callable[[], None] | None = None,
+    render_footer: Callable[[], None] | None = None,
+) -> None:
+    atomic_number_value = int(element["Z"])
     atomic_number = str(element["Z"]).translate(_SUPERSCRIPT_DIGITS)
-    title = f"{atomic_number}{element['symbol']} - {element['nazwa_pl']}"
+    wikipedia_url = get_element_wikipedia_url(atomic_number_value)
+    title = (
+        f"{atomic_number}{element['symbol']} - {element['nazwa_pl']} - "
+        f"[Link do Wikipedii]({wikipedia_url})"
+    )
+
+    def handle_dismiss() -> None:
+        _dismiss_element_dialog()
+        if on_dismiss is not None:
+            on_dismiss()
 
     @st.dialog(
         title,
         width=_ELEMENT_DIALOG_WIDTH,
-        dismissible=True,
-        on_dismiss=_dismiss_element_dialog,
+        dismissible=render_footer is None,
+        on_dismiss=handle_dismiss,
     )
     def show_element_details() -> None:
-        with st.container(height=798, key="chemical-element-dialog-body"):
-            _render_selected_element(element)
+        connections = get_element_connections(atomic_number_value)
+        inventory_properties = dict(
+            get_element_inventory_properties(atomic_number_value)
+        )
+        with st.container(height=850, key="chemical-element-dialog-body"):
+            _render_selected_element(
+                element,
+                connections,
+                inventory_properties,
+            )
+        if render_footer is not None:
+            render_footer()
 
     show_element_details()
+
+
+def show_element_dialog(
+    element: dict[str, object],
+    *,
+    on_dismiss: Callable[[], None] | None = None,
+    render_footer: Callable[[], None] | None = None,
+) -> None:
+    _show_element_dialog(
+        element,
+        on_dismiss=on_dismiss,
+        render_footer=render_footer,
+    )
 
 
 def render() -> None:
@@ -957,18 +1625,18 @@ def render() -> None:
         st.session_state.get(_SELECTED_FAMILIES_KEY, ())
     )
     _render_family_filters(selected_families)
-    button_height, button_width, family_scale = _render_display_settings()
+    button_height, button_width = _render_display_settings()
     _render_styles(
         selected_families,
         button_height,
         button_width,
-        family_scale,
     )
     with st.container(key="chemical-periodic-table-scroll"):
-        clicked_atomic_number = _render_periodic_table(
-            elements,
-            selected_atomic_number,
-        )
+        with st.container(key="chemical-periodic-table-canvas"):
+            clicked_atomic_number = _render_periodic_table(
+                elements,
+                selected_atomic_number,
+            )
     if clicked_atomic_number is not None:
         st.session_state[_ACTIVE_ELEMENT_DIALOG_KEY] = clicked_atomic_number
         st.session_state[_ACTIVE_ELEMENT_TAB_KEY] = "Overview"

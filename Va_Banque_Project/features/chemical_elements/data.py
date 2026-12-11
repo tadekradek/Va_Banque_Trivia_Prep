@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import csv
 import hashlib
 import os
 import sqlite3
@@ -7,8 +8,10 @@ import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Generator
+from urllib.parse import urlsplit
 
 import openpyxl
 
@@ -17,7 +20,22 @@ from shared.config import PROJECT_DIR
 
 WORKBOOK_PATH = PROJECT_DIR.parent / "elements_database.xlsx"
 DATABASE_PATH = PROJECT_DIR / ".data" / "chemical_elements.sqlite3"
+WIKIPEDIA_LINKS_PATH = Path(__file__).with_name("118_elements_wikipedia.csv")
+CHEMICAL_INVENTORY_PATH = Path(__file__).with_name(
+    "pierwiastki_chemiczne_118.csv"
+)
 _SCHEMA_VERSION = 2
+_CHEMICAL_INVENTORY_ID_COLUMNS = (
+    "Liczba atomowa",
+    "Symbol",
+    "Pierwiastek",
+)
+_WIKIPEDIA_COLUMNS = (
+    "Atomic Number",
+    "Element",
+    "Symbol",
+    "Wikipedia URL",
+)
 _ELEMENT_NAME_COLUMNS = {
     "elements": frozenset({"nazwa_pl", "nazwa_en", "nazwa_lac"}),
     "applications": frozenset({"pierwiastek"}),
@@ -377,6 +395,173 @@ def get_elements(
 ) -> tuple[dict[str, object], ...]:
     with _connect(database_path) as connection:
         return _records(connection, 'SELECT * FROM "elements" ORDER BY "Z"')
+
+
+@lru_cache(maxsize=1)
+def _load_chemical_inventory_properties() -> dict[
+    int, tuple[tuple[str, str], ...]
+]:
+    properties_by_atomic_number = {}
+    with CHEMICAL_INVENTORY_PATH.open(
+        encoding="utf-8-sig",
+        newline="",
+    ) as csv_file:
+        reader = csv.DictReader(csv_file)
+        if reader.fieldnames is None:
+            raise ValueError("Chemical inventory CSV must have a header row.")
+        headers = tuple(header.strip() for header in reader.fieldnames)
+        if (
+            len(headers) < 4
+            or headers[:3] != _CHEMICAL_INVENTORY_ID_COLUMNS
+            or any(not header for header in headers)
+            or len(set(headers)) != len(headers)
+        ):
+            raise ValueError(
+                "Chemical inventory CSV must start with "
+                f"{', '.join(_CHEMICAL_INVENTORY_ID_COLUMNS)} and contain "
+                "unique property columns from column D onward."
+            )
+        reader.fieldnames = list(headers)
+        property_columns = headers[3:]
+
+        for row_number, row in enumerate(reader, start=2):
+            if None in row:
+                raise ValueError(
+                    f"Chemical inventory CSV row {row_number} has more values "
+                    "than its header."
+                )
+            try:
+                atomic_number = int(row.get("Liczba atomowa") or "")
+            except ValueError as error:
+                raise ValueError(
+                    f"Chemical inventory CSV row {row_number} has an invalid "
+                    "atomic number."
+                ) from error
+
+            if not 1 <= atomic_number <= 118:
+                raise ValueError(
+                    f"Chemical inventory CSV row {row_number} has an atomic "
+                    "number outside 1-118."
+                )
+            if atomic_number in properties_by_atomic_number:
+                raise ValueError(
+                    "Chemical inventory CSV contains duplicate atomic number "
+                    f"{atomic_number}."
+                )
+            if not (row.get("Symbol") or "").strip() or not (
+                row.get("Pierwiastek") or ""
+            ).strip():
+                raise ValueError(
+                    f"Chemical inventory CSV row {row_number} must include "
+                    "an element symbol and name."
+                )
+
+            properties_by_atomic_number[atomic_number] = tuple(
+                (column, (row.get(column) or "").strip())
+                for column in property_columns
+            )
+
+    missing_atomic_numbers = sorted(
+        set(range(1, 119)).difference(properties_by_atomic_number)
+    )
+    if missing_atomic_numbers:
+        raise ValueError(
+            "Chemical inventory CSV is missing atomic numbers: "
+            + ", ".join(map(str, missing_atomic_numbers))
+            + "."
+        )
+    return properties_by_atomic_number
+
+
+def get_element_inventory_properties(
+    atomic_number: int,
+) -> tuple[tuple[str, str], ...]:
+    if not 1 <= atomic_number <= 118:
+        raise ValueError(
+            f"Atomic number must be between 1 and 118, got {atomic_number}."
+        )
+    return _load_chemical_inventory_properties()[atomic_number]
+
+
+@lru_cache(maxsize=1)
+def _load_element_wikipedia_urls() -> dict[int, str]:
+    wikipedia_urls = {}
+    with WIKIPEDIA_LINKS_PATH.open(
+        encoding="utf-8-sig",
+        newline="",
+    ) as csv_file:
+        reader = csv.DictReader(csv_file)
+        if reader.fieldnames is None or not set(_WIKIPEDIA_COLUMNS).issubset(
+            reader.fieldnames
+        ):
+            raise ValueError(
+                f"Wikipedia links CSV must contain the columns "
+                f"{', '.join(_WIKIPEDIA_COLUMNS)}."
+            )
+
+        for row_number, row in enumerate(reader, start=2):
+            if None in row:
+                raise ValueError(
+                    f"Wikipedia links CSV row {row_number} has more values "
+                    "than its header."
+                )
+            try:
+                atomic_number = int(row.get("Atomic Number") or "")
+            except ValueError as error:
+                raise ValueError(
+                    f"Wikipedia links CSV row {row_number} has an invalid "
+                    "atomic number."
+                ) from error
+
+            element_name = (row.get("Element") or "").strip()
+            symbol = (row.get("Symbol") or "").strip()
+            wikipedia_url = (row.get("Wikipedia URL") or "").strip()
+            if not element_name or not symbol:
+                raise ValueError(
+                    f"Wikipedia links CSV row {row_number} must include an "
+                    "element name and symbol."
+                )
+            if not 1 <= atomic_number <= 118:
+                raise ValueError(
+                    f"Wikipedia links CSV row {row_number} has an atomic "
+                    "number outside 1-118."
+                )
+            if atomic_number in wikipedia_urls:
+                raise ValueError(
+                    f"Wikipedia links CSV contains duplicate atomic number "
+                    f"{atomic_number}."
+                )
+
+            parsed_url = urlsplit(wikipedia_url)
+            if (
+                parsed_url.scheme != "https"
+                or parsed_url.netloc.casefold() != "en.wikipedia.org"
+                or not parsed_url.path.startswith("/wiki/")
+            ):
+                raise ValueError(
+                    f"Wikipedia links CSV row {row_number} has an invalid "
+                    "English Wikipedia URL."
+                )
+            wikipedia_urls[atomic_number] = wikipedia_url
+
+    missing_atomic_numbers = sorted(
+        set(range(1, 119)).difference(wikipedia_urls)
+    )
+    if missing_atomic_numbers:
+        raise ValueError(
+            "Wikipedia links CSV is missing atomic numbers: "
+            + ", ".join(map(str, missing_atomic_numbers))
+            + "."
+        )
+    return wikipedia_urls
+
+
+def get_element_wikipedia_url(atomic_number: int) -> str:
+    if not 1 <= atomic_number <= 118:
+        raise ValueError(
+            f"Atomic number must be between 1 and 118, got {atomic_number}."
+        )
+    return _load_element_wikipedia_urls()[atomic_number]
 
 
 def get_element_by_atomic_number(

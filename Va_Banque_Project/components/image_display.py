@@ -28,7 +28,7 @@ def fit_image(
     return fitted_image
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, max_entries=16)
 def load_display_image(
     image_path: str,
     modified_at_ns: int,
