@@ -316,6 +316,7 @@ def _render_styles(
         }}
         {table_button_element_selector} {{
             position: relative;
+            box-sizing: border-box !important;
             width: 100% !important;
             height: {button_height}px !important;
             min-height: {button_height}px !important;
@@ -469,12 +470,6 @@ def _render_styles(
             font-weight: 900;
             line-height: 1.1;
             text-align: center;
-        }}
-        .st-key-chemical-periodic-table .stButton button[kind="primary"] {{
-            border: 4px solid #000000 !important;
-            box-shadow:
-                0 0 0 1px rgba(255, 255, 255, 0.55),
-                inset 0 0 0 1px #000000;
         }}
         .st-key-chemical-element-dialog-body
         [data-testid="stTabs"] button {{
@@ -841,7 +836,6 @@ def _element_category(element: dict[str, object]) -> str:
 
 def _render_element_button(
     element: dict[str, object],
-    selected_atomic_number: int | None,
     *,
     quiz_mode: bool = False,
     quiz_locked: bool = False,
@@ -875,15 +869,7 @@ def _render_element_button(
                 else f"chemical_elements_element_{atomic_number}"
             ),
             help=None if quiz_mode else str(element["nazwa_pl"]),
-            type=(
-                "secondary"
-                if quiz_mode
-                else (
-                    "primary"
-                    if atomic_number == selected_atomic_number
-                    else "secondary"
-                )
-            ),
+            type="secondary",
             disabled=quiz_locked,
             use_container_width=True,
             on_click=click_handler,
@@ -923,7 +909,6 @@ def build_periodic_table_layout(
 
 def _render_periodic_table(
     elements: tuple[dict[str, object], ...],
-    selected_atomic_number: int | None,
     *,
     quiz_mode: bool = False,
     quiz_locked: bool = False,
@@ -960,7 +945,6 @@ def _render_periodic_table(
                         with period_columns[group]:
                             if _render_element_button(
                                 element,
-                                selected_atomic_number,
                                 quiz_mode=quiz_mode,
                                 quiz_locked=quiz_locked,
                                 on_element_click=on_element_click,
@@ -989,7 +973,6 @@ def _render_periodic_table(
                     with series_columns[group]:
                         if _render_element_button(
                             element,
-                            selected_atomic_number,
                             quiz_mode=quiz_mode,
                             quiz_locked=quiz_locked,
                             on_element_click=on_element_click,
@@ -1019,9 +1002,10 @@ def render_quiz_periodic_table(
         .st-key-chemical-periodic-table
         .st-key-chemical-quiz-element-{highlighted_number}
         .stButton button:disabled {{
-            background-color: #ffca28 !important;
-            border: 4px solid #111111 !important;
-            box-shadow: 0 0 0 3px #ffffff, 0 0 0 6px #ffca28 !important;
+            box-sizing: border-box !important;
+            background-color: #34a853 !important;
+            border: 4px solid #000000 !important;
+            box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #000000 !important;
             opacity: 1 !important;
             filter: none !important;
         }}
@@ -1032,7 +1016,6 @@ def render_quiz_periodic_table(
         with st.container(key="chemical-periodic-table-canvas"):
             _render_periodic_table(
                 elements,
-                None,
                 quiz_mode=True,
                 quiz_locked=quiz_locked,
                 on_element_click=on_element_click,
@@ -1635,7 +1618,6 @@ def render() -> None:
         with st.container(key="chemical-periodic-table-canvas"):
             clicked_atomic_number = _render_periodic_table(
                 elements,
-                selected_atomic_number,
             )
     if clicked_atomic_number is not None:
         st.session_state[_ACTIVE_ELEMENT_DIALOG_KEY] = clicked_atomic_number

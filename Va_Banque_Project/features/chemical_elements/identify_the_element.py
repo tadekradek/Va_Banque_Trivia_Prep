@@ -1,6 +1,7 @@
 """Reverse chemical-elements quiz: identify the highlighted element."""
 
 import html
+import time
 from typing import Any, TypeGuard
 
 import streamlit as st
@@ -30,6 +31,7 @@ _CURRENT_QUIZ_ID_KEY = "chemical_identify_current_quiz_id"
 _TARGET_KEY = "chemical_identify_target"
 _ANSWER_KEY = "chemical-identify-answer"
 _ANSWER_ERROR_KEY = "chemical_identify_answer_error"
+_INCORRECT_AT_KEY = "chemical_identify_incorrect_at"
 _DIALOG_TARGET_KEY = "chemical_identify_dialog_target"
 _ACTION_ERROR_KEY = "chemical_identify_action_error"
 _HISTORY_PATH = quiz_history.IDENTIFY_HISTORY_PATH
@@ -90,8 +92,10 @@ def _submit_answer(
         if is_correct:
             st.session_state[_DIALOG_TARGET_KEY] = target_number
             st.session_state[_ANSWER_ERROR_KEY] = None
+            st.session_state[_INCORRECT_AT_KEY] = None
         else:
             st.session_state[_ANSWER_ERROR_KEY] = "Incorrect answer. Try again."
+            st.session_state[_INCORRECT_AT_KEY] = time.monotonic()
     st.session_state[_ANSWER_KEY] = ""
 
 
@@ -103,6 +107,7 @@ def _give_up(quiz_id: str, target_number: int) -> None:
     else:
         st.session_state[_DIALOG_TARGET_KEY] = target_number
         st.session_state[_ANSWER_ERROR_KEY] = None
+        st.session_state[_INCORRECT_AT_KEY] = None
         st.session_state[_ANSWER_KEY] = ""
 
 
@@ -133,6 +138,7 @@ def _begin_quiz(
     st.session_state[_TARGET_KEY] = None
     st.session_state[_ANSWER_KEY] = ""
     st.session_state[_ANSWER_ERROR_KEY] = None
+    st.session_state[_INCORRECT_AT_KEY] = None
     st.session_state[_DIALOG_TARGET_KEY] = None
     st.rerun()
 
@@ -291,6 +297,7 @@ def _render_feedback(
                 else:
                     st.session_state[_ANSWER_KEY] = ""
                     st.session_state[_ANSWER_ERROR_KEY] = None
+                    st.session_state[_INCORRECT_AT_KEY] = None
                     st.session_state[_DIALOG_TARGET_KEY] = None
                     st.rerun()
 
@@ -472,9 +479,23 @@ def render() -> None:
         st.session_state[_TARGET_KEY] = None
         st.session_state[_ANSWER_KEY] = ""
         st.session_state[_ANSWER_ERROR_KEY] = None
+        st.session_state[_INCORRECT_AT_KEY] = None
         st.session_state[_DIALOG_TARGET_KEY] = None
 
-    render_quiz_styles(None, None, None)
+    incorrect_at = st.session_state.get(_INCORRECT_AT_KEY)
+    if not isinstance(incorrect_at, (int, float)):
+        incorrect_at = None
+    incorrect_number = (
+        st.session_state.get(_TARGET_KEY)
+        if incorrect_at is not None
+        else None
+    )
+    render_quiz_styles(
+        incorrect_number,
+        incorrect_at,
+        None,
+        wrong_answer_duration=0.8,
+    )
     action_error = st.session_state.pop(_ACTION_ERROR_KEY, None)
     if action_error:
         st.error(action_error)

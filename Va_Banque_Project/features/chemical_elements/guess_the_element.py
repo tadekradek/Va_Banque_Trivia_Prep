@@ -48,11 +48,12 @@ def render_quiz_styles(
     incorrect_number: int | None,
     incorrect_at: float | None,
     answer_number: int | None,
+    wrong_answer_duration: float = _WRONG_ANSWER_DURATION,
 ) -> None:
     incorrect_rule = ""
     revealed_rule = ""
     if incorrect_number is not None and incorrect_at is not None:
-        remaining = _WRONG_ANSWER_DURATION - (time.monotonic() - incorrect_at)
+        remaining = wrong_answer_duration - (time.monotonic() - incorrect_at)
         if remaining > 0:
             incorrect_rule = f"""
             .st-key-chemical-periodic-table
