@@ -1,11 +1,26 @@
 from features.paintings_world.history import (
     QuizItemResult,
     advance_quiz,
+    finish_quiz,
     load_quiz_history,
     quiz_statistics,
     record_quiz_item_result,
     start_quiz,
 )
+
+
+def test_finishing_quiz_clears_active_id_without_deleting_history(tmp_path) -> None:
+    history_path = tmp_path / "quizzes.json"
+    started = start_quiz(("painting-a", "painting-b"), history_path)
+    quiz_id = started.active_quiz_id
+    assert quiz_id is not None
+
+    finished = finish_quiz(quiz_id, history_path)
+
+    assert finished.active_quiz_id is None
+    assert len(finished.quizzes) == 1
+    assert finished.quizzes[0].quiz_id == quiz_id
+    assert load_quiz_history(history_path).active_quiz_id is None
 
 
 def test_each_started_quiz_has_its_own_display_history(tmp_path) -> None:

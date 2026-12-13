@@ -26,6 +26,10 @@ _PENDING_ACTION_KEY = "chemical_identify_pending_action"
 _CHANGE_OPEN_KEY = "chemical_identify_change_category_open"
 _CONFIRM_KEY = "chemical_identify_confirm_forfeit"
 _SESSION_INITIALIZED_KEY = "chemical_identify_session_initialized"
+_FAMILY_SELECTION_KEY = "chemical_identify_selected_families"
+_FAMILY_SELECTION_INITIALIZED_KEY = (
+    "chemical_identify_family_selection_initialized"
+)
 _QUESTION_COUNT_KEY = "chemical_identify_question_count"
 _CURRENT_QUIZ_ID_KEY = "chemical_identify_current_quiz_id"
 _TARGET_KEY = "chemical_identify_target"
@@ -40,6 +44,14 @@ _MODE_SET = frozenset(mode for mode, _ in QUIZ_OPTIONS)
 
 def _mode_is_valid(value: object) -> TypeGuard[QuizMode]:
     return isinstance(value, str) and value in _MODE_SET
+
+
+def _select_quiz_category(mode: QuizMode, element_count: int) -> None:
+    st.session_state[_PENDING_MODE_KEY] = mode
+    st.session_state[_QUESTION_COUNT_KEY] = min(
+        DEFAULT_QUESTION_COUNT,
+        element_count,
+    )
 
 
 def _record_action_error(error: Exception, action: str) -> None:
@@ -154,18 +166,14 @@ def _render_category_buttons(
     columns = st.sidebar.columns(3) if in_sidebar else st.columns(3)
     for column, (mode, label) in zip(columns, QUIZ_OPTIONS):
         with column:
-            if st.button(
+            st.button(
                 label,
                 key=f"chemical-identify-{key_prefix}-category-{mode}",
                 type="primary" if current_selection == mode else "secondary",
                 use_container_width=True,
-            ):
-                current_selection = mode
-                st.session_state[_PENDING_MODE_KEY] = mode
-                st.session_state[_QUESTION_COUNT_KEY] = min(
-                    DEFAULT_QUESTION_COUNT,
-                    len(elements),
-                )
+                on_click=_select_quiz_category,
+                args=(mode, len(elements)),
+            )
     return current_selection
 
 
@@ -182,18 +190,33 @@ def _render_initial_selection(
     if not _mode_is_valid(selected_mode):
         return
 
+    quiz_elements = ui.render_quiz_family_filters(
+        elements,
+        selection_key=_FAMILY_SELECTION_KEY,
+        initialized_key=_FAMILY_SELECTION_INITIALIZED_KEY,
+        question_count_key=_QUESTION_COUNT_KEY,
+        question_count_default=DEFAULT_QUESTION_COUNT,
+    )
+    if not quiz_elements:
+        return
+
     question_count = st.session_state.get(_QUESTION_COUNT_KEY)
-    if type(question_count) is not int or not 1 <= question_count <= len(elements):
+    if (
+        type(question_count) is not int
+        or not 1 <= question_count <= len(quiz_elements)
+    ):
         st.session_state[_QUESTION_COUNT_KEY] = min(
             DEFAULT_QUESTION_COUNT,
-            len(elements),
+            len(quiz_elements),
         )
     st.number_input(
         "Number of questions",
         min_value=1,
-        max_value=len(elements),
+        max_value=len(quiz_elements),
         step=1,
         key=_QUESTION_COUNT_KEY,
+        on_change=ui.notify_if_quiz_question_limit_reached,
+        args=(_QUESTION_COUNT_KEY, len(quiz_elements)),
     )
     with st.container(key="chemical-identify-initial-start"):
         if st.button(
@@ -204,7 +227,7 @@ def _render_initial_selection(
         ):
             question_count = st.session_state.get(_QUESTION_COUNT_KEY)
             if type(question_count) is int:
-                _begin_quiz(selected_mode, elements, question_count)
+                _begin_quiz(selected_mode, quiz_elements, question_count)
             else:
                 st.error("The number of quiz questions must be an integer.")
 
@@ -370,11 +393,26 @@ def _render_sidebar(
                 "Restart quiz",
                 key="chemical-identify-restart",
                 use_container_width=True,
+                disabled=not ui.filter_elements_by_families(
+                    elements,
+                    ui.get_quiz_selected_families(
+                        _FAMILY_SELECTION_KEY,
+                        _FAMILY_SELECTION_INITIALIZED_KEY,
+                    ),
+                ),
             ):
+                quiz_elements = ui.filter_elements_by_families(
+                    elements,
+                    ui.get_quiz_selected_families(
+                        _FAMILY_SELECTION_KEY,
+                        _FAMILY_SELECTION_INITIALIZED_KEY,
+                    ),
+                )
                 st.session_state[_PENDING_MODE_KEY] = active_quiz.mode
                 st.session_state[_PENDING_ACTION_KEY] = "restart"
-                st.session_state[_QUESTION_COUNT_KEY] = len(
-                    active_quiz.element_order
+                st.session_state[_QUESTION_COUNT_KEY] = min(
+                    len(active_quiz.element_order),
+                    len(quiz_elements),
                 )
                 st.session_state[_CHANGE_OPEN_KEY] = False
                 st.session_state[_CONFIRM_KEY] = True
@@ -401,33 +439,44 @@ def _render_sidebar(
                 key_prefix="change",
             )
             if _mode_is_valid(selected_mode):
-                question_count = st.session_state.get(_QUESTION_COUNT_KEY)
-                if (
-                    type(question_count) is not int
-                    or not 1 <= question_count <= len(elements)
-                ):
-                    st.session_state[_QUESTION_COUNT_KEY] = min(
-                        DEFAULT_QUESTION_COUNT,
-                        len(elements),
-                    )
-                st.sidebar.number_input(
-                    "Number of questions",
-                    min_value=1,
-                    max_value=len(elements),
-                    step=1,
-                    key=_QUESTION_COUNT_KEY,
+                quiz_elements = ui.render_quiz_family_filters(
+                    elements,
+                    selection_key=_FAMILY_SELECTION_KEY,
+                    initialized_key=_FAMILY_SELECTION_INITIALIZED_KEY,
+                    question_count_key=_QUESTION_COUNT_KEY,
+                    in_sidebar=True,
+                    question_count_default=DEFAULT_QUESTION_COUNT,
                 )
-                with st.sidebar.container(
-                    key="chemical-identify-change-start"
-                ):
-                    if st.button(
-                        "Start quiz",
-                        key="chemical-identify-start-change",
-                        type="primary",
-                        use_container_width=True,
+                if quiz_elements:
+                    question_count = st.session_state.get(_QUESTION_COUNT_KEY)
+                    if (
+                        type(question_count) is not int
+                        or not 1 <= question_count <= len(quiz_elements)
                     ):
-                        st.session_state[_PENDING_ACTION_KEY] = "change_category"
-                        st.session_state[_CONFIRM_KEY] = True
+                        st.session_state[_QUESTION_COUNT_KEY] = min(
+                            DEFAULT_QUESTION_COUNT,
+                            len(quiz_elements),
+                        )
+                    st.sidebar.number_input(
+                        "Number of questions",
+                        min_value=1,
+                        max_value=len(quiz_elements),
+                        step=1,
+                        key=_QUESTION_COUNT_KEY,
+                        on_change=ui.notify_if_quiz_question_limit_reached,
+                        args=(_QUESTION_COUNT_KEY, len(quiz_elements)),
+                    )
+                    with st.sidebar.container(
+                        key="chemical-identify-change-start"
+                    ):
+                        if st.button(
+                            "Start quiz",
+                            key="chemical-identify-start-change",
+                            type="primary",
+                            use_container_width=True,
+                        ):
+                            st.session_state[_PENDING_ACTION_KEY] = "change_category"
+                            st.session_state[_CONFIRM_KEY] = True
 
     render_history(
         history,
@@ -501,6 +550,12 @@ def render() -> None:
         st.error(action_error)
 
     _render_sidebar(history, elements, elements_by_number)
+    (
+        button_height,
+        button_width,
+        symbol_font_size,
+        table_scale,
+    ) = ui.render_display_settings()
     if st.session_state.get(_CONFIRM_KEY):
         pending_mode = st.session_state.get(_PENDING_MODE_KEY)
         pending_action = st.session_state.get(_PENDING_ACTION_KEY)
@@ -514,12 +569,26 @@ def render() -> None:
         elif type(question_count) is not int:
             st.session_state[_CONFIRM_KEY] = False
         else:
-            _confirm_forfeit(
-                pending_mode,
-                elements,
-                question_count,
-                pending_action,
+            quiz_elements = (
+                ui.filter_elements_by_families(
+                    elements,
+                    ui.get_quiz_selected_families(
+                        _FAMILY_SELECTION_KEY,
+                        _FAMILY_SELECTION_INITIALIZED_KEY,
+                    ),
+                )
+                if pending_action in {"change_category", "restart"}
+                else elements
             )
+            if not quiz_elements:
+                st.session_state[_CONFIRM_KEY] = False
+            else:
+                _confirm_forfeit(
+                    pending_mode,
+                    quiz_elements,
+                    question_count,
+                    pending_action,
+                )
 
     action_error = st.session_state.pop(_ACTION_ERROR_KEY, None)
     if action_error:
@@ -540,6 +609,10 @@ def render() -> None:
     current_result = active_quiz.results[active_quiz.current_index]
     ui.render_quiz_periodic_table(
         elements,
+        button_height=button_height,
+        button_width=button_width,
+        symbol_font_size=symbol_font_size,
+        table_scale=table_scale,
         quiz_locked=True,
         highlighted_number=target_number,
     )

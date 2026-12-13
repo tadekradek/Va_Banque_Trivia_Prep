@@ -449,6 +449,25 @@ def advance_quiz(
     return updated
 
 
+def finish_quiz(
+    quiz_id: str,
+    path: Path = HISTORY_PATH,
+) -> QuizHistory:
+    history = load_quiz_history(path)
+    if not any(quiz.quiz_id == quiz_id for quiz in history.quizzes):
+        raise ValueError("The quiz is not in the saved history.")
+    updated = QuizHistory(
+        quizzes=history.quizzes,
+        active_quiz_id=(
+            None
+            if history.active_quiz_id == quiz_id
+            else history.active_quiz_id
+        ),
+    )
+    _save_quiz_history(updated, path)
+    return updated
+
+
 def delete_quiz(quiz_id: str, path: Path = HISTORY_PATH) -> QuizHistory:
     history = load_quiz_history(path)
     quizzes = tuple(quiz for quiz in history.quizzes if quiz.quiz_id != quiz_id)

@@ -470,15 +470,19 @@ def test_family_filters_can_be_reset_with_clear_button():
     )
 
 
-def test_display_settings_only_include_original_table_dimensions():
+def test_display_settings_include_size_and_scale_controls():
     app = AppTest.from_file(APP_PATH).run()
     sliders = {slider.key: slider for slider in app.slider}
 
     assert sliders["chemical_elements_button_height"].value == 104
     assert sliders["chemical_elements_button_width"].value == 82
+    assert sliders["chemical_elements_symbol_font_size"].value == 38
+    assert sliders["chemical_elements_table_scale"].value == 100
     assert set(sliders) == {
         "chemical_elements_button_height",
         "chemical_elements_button_width",
+        "chemical_elements_symbol_font_size",
+        "chemical_elements_table_scale",
     }
     sliders["chemical_elements_button_height"].set_value(300)
     sliders["chemical_elements_button_width"].set_value(400)
@@ -488,3 +492,34 @@ def test_display_settings_only_include_original_table_dimensions():
     assert app.session_state["chemical_elements_button_height"] == 300
     assert app.session_state["chemical_elements_button_width"] == 400
     assert "chemical_elements_sidebar_width" not in sliders
+
+
+def test_display_settings_are_available_in_both_quiz_tabs(monkeypatch):
+    from features.chemical_elements import quiz_history
+
+    empty_history = quiz_history.QuizHistory(quizzes=(), active_quiz_id=None)
+    monkeypatch.setattr(
+        quiz_history,
+        "load_quiz_history",
+        lambda *_args, **_kwargs: empty_history,
+    )
+    monkeypatch.setattr(
+        quiz_history,
+        "forfeit_active_quiz",
+        lambda *_args, **_kwargs: empty_history,
+    )
+
+    app = AppTest.from_file(APP_PATH).run()
+    expected_slider_keys = {
+        "chemical_elements_button_height",
+        "chemical_elements_button_width",
+        "chemical_elements_symbol_font_size",
+        "chemical_elements_table_scale",
+    }
+
+    for tab in ("Guess the element", "Identify the element"):
+        app.session_state["chemical_elements_tab_selection"] = tab
+        app.run()
+
+        assert not app.exception
+        assert {slider.key for slider in app.slider} == expected_slider_keys

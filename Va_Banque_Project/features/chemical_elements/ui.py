@@ -22,6 +22,8 @@ _SELECTED_ELEMENT_KEY = "chemical_elements_selected_atomic_number"
 _SELECTED_FAMILIES_KEY = "chemical_elements_selected_families"
 _BUTTON_HEIGHT_KEY = "chemical_elements_button_height"
 _BUTTON_WIDTH_KEY = "chemical_elements_button_width"
+_SYMBOL_FONT_SIZE_KEY = "chemical_elements_symbol_font_size"
+_TABLE_SCALE_KEY = "chemical_elements_table_scale"
 _ACTIVE_ELEMENT_DIALOG_KEY = "chemical_elements_active_element_dialog"
 _ACTIVE_ELEMENT_TAB_KEY = "chemical_elements_active_element_tab"
 _MINERAL_IMAGE_SELECTION_KEY = "chemical_elements_selected_mineral_image_id"
@@ -73,22 +75,31 @@ def _select_element(atomic_number: int) -> None:
     st.session_state[_SELECTED_ELEMENT_KEY] = atomic_number
 
 
-def _toggle_family(category: str) -> None:
-    selected_families = set(st.session_state.get(_SELECTED_FAMILIES_KEY, ()))
+def _toggle_family(
+    category: str,
+    selection_key: str = _SELECTED_FAMILIES_KEY,
+) -> None:
+    selected_families = set(st.session_state.get(selection_key, ()))
     if category in selected_families:
         selected_families.remove(category)
     else:
         selected_families.add(category)
-    st.session_state[_SELECTED_FAMILIES_KEY] = tuple(
+    st.session_state[selection_key] = tuple(
         family for family in _CATEGORY_LABELS if family in selected_families
     )
 
 
-def _clear_family_selection() -> None:
-    st.session_state[_SELECTED_FAMILIES_KEY] = ()
+def _clear_family_selection(
+    selection_key: str = _SELECTED_FAMILIES_KEY,
+) -> None:
+    st.session_state[selection_key] = ()
 
 
-def _render_display_settings() -> tuple[int, int]:
+def _select_all_families(selection_key: str) -> None:
+    st.session_state[selection_key] = tuple(_CATEGORY_LABELS)
+
+
+def render_display_settings() -> tuple[int, int, int, float]:
     with st.sidebar.expander("Chemical table settings", expanded=False):
         button_height = st.slider(
             "Element button height (px)",
@@ -106,7 +117,23 @@ def _render_display_settings() -> tuple[int, int]:
             step=2,
             key=_BUTTON_WIDTH_KEY,
         )
-    return button_height, button_width
+        symbol_font_size = st.slider(
+            "Element symbol font size (px)",
+            min_value=8,
+            max_value=72,
+            value=38,
+            step=1,
+            key=_SYMBOL_FONT_SIZE_KEY,
+        )
+        table_scale = st.slider(
+            "Overall table scale (%)",
+            min_value=25,
+            max_value=150,
+            value=100,
+            step=5,
+            key=_TABLE_SCALE_KEY,
+        )
+    return button_height, button_width, symbol_font_size, table_scale / 100
 
 
 def _normalize_mineral_name(name: str) -> str:
@@ -154,13 +181,19 @@ def _render_styles(
     selected_families: tuple[str, ...],
     button_height: int,
     button_width: int,
+    symbol_font_size: int | None = None,
     *,
+    table_scale: float = 1.0,
     quiz_mode: bool = False,
 ) -> None:
+    atomic_number_font_size = min(button_height * 0.22, 14) * table_scale
+    if symbol_font_size is None:
+        symbol_font_size = min(button_height * 0.65, 38)
+    symbol_font_size *= table_scale
+    element_name_font_size = min(button_height * 0.16, 10) * table_scale
+    button_height = round(button_height * table_scale)
+    button_width = round(button_width * table_scale)
     table_width_px = button_width * 19.5
-    atomic_number_font_size = min(button_height * 0.22, 14)
-    symbol_font_size = min(button_height * 0.65, 38)
-    element_name_font_size = min(button_height * 0.16, 10)
     category_rules = []
     if not quiz_mode:
         for category, (slug, background, border) in _CATEGORY_STYLES.items():
@@ -224,6 +257,10 @@ def _render_styles(
         f"{selector} .stButton button p:nth-of-type(2)"
         for selector in table_selectors
     )
+    table_button_third_paragraph_selector = ", ".join(
+        f"{selector} .stButton button p:nth-of-type(3)"
+        for selector in table_selectors
+    )
     table_button_last_paragraph_selector = ", ".join(
         f"{selector} .stButton button p:last-of-type"
         for selector in table_selectors
@@ -241,15 +278,17 @@ def _render_styles(
         for selector in table_selectors
     )
     family_filter_rules = []
-    for category, (slug, background, border) in _CATEGORY_STYLES.items():
-        filter_selector = (
-            ".st-key-chemical-family-filters "
-            f'[class*="st-key-chemical-family-filter-{slug}"] button'
-        )
-        family_filter_rules.append(
-            f"{filter_selector} {{ background-color: {background} !important; "
-            f"border-color: {border} !important; }}"
-        )
+    if not quiz_mode:
+        for category, (slug, background, border) in _CATEGORY_STYLES.items():
+            filter_selector = (
+                ".st-key-chemical-family-filters "
+                f'[class*="st-key-chemical-family-filter-{slug}"] button'
+            )
+            family_filter_rules.append(
+                f"{filter_selector} {{ "
+                f"background-color: {background} !important; "
+                f"border-color: {border} !important; }}"
+            )
 
     table_shading_rules = ""
     if selected_families and not quiz_mode:
@@ -388,11 +427,21 @@ def _render_styles(
         {table_button_first_paragraph_selector} {{
             top: 0.12rem;
             left: 0.2rem;
+            width: 45%;
             text-align: left;
             font-size: {atomic_number_font_size:.1f}px;
             font-weight: 900;
         }}
         {table_button_second_paragraph_selector} {{
+            top: 0.12rem;
+            right: 0.2rem;
+            width: 55%;
+            text-align: right;
+            font-size: {atomic_number_font_size:.1f}px;
+            font-weight: 800;
+            white-space: nowrap;
+        }}
+        {table_button_third_paragraph_selector} {{
             top: 50%;
             left: 0;
             width: 100%;
@@ -466,10 +515,13 @@ def _render_styles(
             align-items: center;
             justify-content: center;
             color: #ffffff;
-            font-size: 1.1rem;
+            font-size: {1.1 * table_scale:.2f}rem;
             font-weight: 900;
             line-height: 1.1;
             text-align: center;
+        }}
+        [role="dialog"]:has(.st-key-chemical-element-dialog-body) {{
+            zoom: {table_scale};
         }}
         .st-key-chemical-element-dialog-body
         [data-testid="stTabs"] button {{
@@ -795,8 +847,55 @@ def _render_styles(
     )
 
 
-def _render_family_filters(selected_families: tuple[str, ...]) -> None:
-    with st.sidebar.container(key="chemical-family-filters"):
+def render_family_filters() -> tuple[str, ...]:
+    selected_families = tuple(
+        st.session_state.get(_SELECTED_FAMILIES_KEY, ())
+    )
+    _render_family_filter_controls(
+        selected_families,
+        selection_key=_SELECTED_FAMILIES_KEY,
+        button_key_prefix="chemical_family_filter",
+        in_sidebar=True,
+        select_all=False,
+    )
+    return selected_families
+
+
+def get_quiz_selected_families(
+    selection_key: str,
+    initialized_key: str,
+) -> tuple[str, ...]:
+    if not st.session_state.get(initialized_key):
+        st.session_state[selection_key] = ()
+        st.session_state[initialized_key] = True
+    selected_families = set(
+        st.session_state.get(selection_key, ())
+    )
+    return tuple(
+        family for family in _CATEGORY_LABELS if family in selected_families
+    )
+
+
+def _render_family_filter_controls(
+    selected_families: tuple[str, ...],
+    *,
+    selection_key: str,
+    button_key_prefix: str,
+    in_sidebar: bool,
+    select_all: bool,
+    elements: tuple[dict[str, object], ...] = (),
+    family_selection_initialized_key: str | None = None,
+    question_count_key: str | None = None,
+    question_count_default: int = 20,
+) -> None:
+    if select_all and (
+        family_selection_initialized_key is None
+        or question_count_key is None
+    ):
+        raise ValueError("Quiz family filters require quiz state keys.")
+
+    container = st.sidebar.container if in_sidebar else st.container
+    with container(key="chemical-family-filters"):
         st.markdown("**Families**")
         categories = tuple(_CATEGORY_LABELS.items())
         for row_start in range(0, len(categories), 2):
@@ -812,26 +911,242 @@ def _render_family_filters(selected_families: tuple[str, ...]) -> None:
                     ):
                         st.button(
                             label,
-                            key=f"chemical_family_filter_{slug}",
+                            key=f"{button_key_prefix}_{slug}",
                             type=(
                                 "primary"
                                 if category in selected_families
                                 else "secondary"
                             ),
                             use_container_width=True,
-                            on_click=_toggle_family,
-                            args=(category,),
+                            on_click=(
+                                _toggle_quiz_family
+                                if select_all
+                                else _toggle_family
+                            ),
+                            args=(
+                                (
+                                    category,
+                                    selection_key,
+                                    family_selection_initialized_key,
+                                    elements,
+                                    question_count_key,
+                                    question_count_default,
+                                )
+                                if select_all
+                                else (category, selection_key)
+                            ),
                         )
         st.button(
-            "Clear selection",
-            key="chemical_family_filters_reset",
-            on_click=_clear_family_selection,
+            "Select all" if select_all else "Clear selection",
+            key=(
+                "chemical_quiz_family_filters_select_all"
+                if select_all
+                else "chemical_family_filters_reset"
+            ),
+            on_click=(
+                _select_all_quiz_families
+                if select_all
+                else _clear_family_selection
+            ),
+            args=(
+                (
+                    selection_key,
+                    family_selection_initialized_key,
+                    elements,
+                    question_count_key,
+                    question_count_default,
+                )
+                if select_all
+                else (selection_key,)
+            ),
             use_container_width=True,
+            disabled=select_all and len(selected_families) == len(_CATEGORY_LABELS),
         )
 
 
 def _element_category(element: dict[str, object]) -> str:
     return str(element.get("kategoria") or "")
+
+
+def filter_elements_by_families(
+    elements: tuple[dict[str, object], ...],
+    selected_families: tuple[str, ...],
+) -> tuple[dict[str, object], ...]:
+    if not selected_families:
+        return ()
+    selected_family_set = set(selected_families)
+    return tuple(
+        element
+        for element in elements
+        if _element_category(element) in selected_family_set
+    )
+
+
+def _update_quiz_question_count_after_family_change(
+    previous_families: tuple[str, ...],
+    elements: tuple[dict[str, object], ...],
+    selection_key: str,
+    initialized_key: str,
+    question_count_key: str,
+    question_count_default: int,
+) -> None:
+    selected_families = get_quiz_selected_families(
+        selection_key,
+        initialized_key,
+    )
+    previous_count = len(filter_elements_by_families(elements, previous_families))
+    available_count = len(filter_elements_by_families(elements, selected_families))
+    if available_count == 0:
+        return
+
+    question_count = st.session_state.get(question_count_key)
+    if (
+        type(question_count) is not int
+        or question_count < 1
+        or question_count > available_count
+        or previous_count == 0
+        or question_count >= previous_count
+    ):
+        st.session_state[question_count_key] = min(
+            question_count_default,
+            available_count,
+        )
+
+
+def _toggle_quiz_family(
+    category: str,
+    selection_key: str,
+    initialized_key: str | None,
+    elements: tuple[dict[str, object], ...],
+    question_count_key: str | None,
+    question_count_default: int,
+) -> None:
+    if initialized_key is None or question_count_key is None:
+        raise ValueError("Quiz family filters require quiz state keys.")
+    previous_families = get_quiz_selected_families(
+        selection_key,
+        initialized_key,
+    )
+    _toggle_family(category, selection_key)
+    _update_quiz_question_count_after_family_change(
+        previous_families,
+        elements,
+        selection_key,
+        initialized_key,
+        question_count_key,
+        question_count_default,
+    )
+
+
+def _select_all_quiz_families(
+    selection_key: str,
+    initialized_key: str | None,
+    elements: tuple[dict[str, object], ...],
+    question_count_key: str | None,
+    question_count_default: int,
+) -> None:
+    if initialized_key is None or question_count_key is None:
+        raise ValueError("Quiz family filters require quiz state keys.")
+    previous_families = get_quiz_selected_families(
+        selection_key,
+        initialized_key,
+    )
+    _select_all_families(selection_key)
+    _update_quiz_question_count_after_family_change(
+        previous_families,
+        elements,
+        selection_key,
+        initialized_key,
+        question_count_key,
+        question_count_default,
+    )
+
+
+def notify_if_quiz_question_limit_reached(
+    question_count_key: str,
+    available_count: int,
+) -> None:
+    question_count = st.session_state.get(question_count_key)
+    if type(question_count) is int and question_count >= available_count:
+        st.toast(
+            "There are no more questions within the selected pool.",
+            icon="ℹ️",
+            duration=3,
+        )
+
+
+def render_quiz_family_filters(
+    elements: tuple[dict[str, object], ...],
+    *,
+    selection_key: str,
+    initialized_key: str,
+    question_count_key: str,
+    in_sidebar: bool = False,
+    question_count_default: int = 20,
+) -> tuple[dict[str, object], ...]:
+    selected_families = get_quiz_selected_families(
+        selection_key,
+        initialized_key,
+    )
+    st.markdown(
+        """
+        <style>
+        .st-key-chemical-family-filters
+        [class*="st-key-chemical_quiz_family_filter_"]
+        button[kind="primary"] {
+            background-color: #35c76f !important;
+            border: 4px solid #000000 !important;
+            color: #111111 !important;
+        }
+        .st-key-chemical-family-filters
+        [class*="st-key-chemical_quiz_family_filter_"]
+        button[kind="primary"]:hover {
+            background-color: #2fb665 !important;
+            border-color: #111111 !important;
+            color: #111111 !important;
+        }
+        .st-key-chemical-family-filters
+        .st-key-chemical_quiz_family_filters_select_all button,
+        .st-key-chemical-family-filters
+        .st-key-chemical_quiz_family_filters_select_all button:hover {
+            background-color: #ffffff !important;
+            border: 2px solid #000000 !important;
+            color: #000000 !important;
+        }
+        .st-key-chemical-family-filters
+        .st-key-chemical_quiz_family_filters_select_all button p {
+            color: #000000 !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    _render_family_filter_controls(
+        selected_families,
+        selection_key=selection_key,
+        button_key_prefix="chemical_quiz_family_filter",
+        in_sidebar=in_sidebar,
+        select_all=True,
+        elements=elements,
+        family_selection_initialized_key=initialized_key,
+        question_count_key=question_count_key,
+        question_count_default=question_count_default,
+    )
+    quiz_elements = filter_elements_by_families(elements, selected_families)
+    message = None
+    if not quiz_elements:
+        message = "Select at least one family, or use Select all."
+    elif len(quiz_elements) < question_count_default:
+        message = (
+            f"Only {len(quiz_elements)} elements are available in the "
+            "selected families; this is the maximum number of questions."
+        )
+    if message:
+        if in_sidebar:
+            st.sidebar.info(message)
+        else:
+            st.info(message)
+    return quiz_elements
 
 
 def _render_element_button(
@@ -849,11 +1164,18 @@ def _render_element_button(
         if quiz_mode
         else f"chemical-element-{slug}-{atomic_number}"
     )
+    atomic_mass_value = element.get("masa_atomowa_u")
+    atomic_mass = (
+        "" if atomic_mass_value is None else str(atomic_mass_value).strip()
+    )
+    atomic_mass_label = f"{float(atomic_mass):.2f}" if atomic_mass else "—"
     button_label = (
         ""
         if quiz_mode
         else (
-            f"**{atomic_number}**\n\n**{element['symbol']}**\n\n"
+            f"**{atomic_number}**\n\n"
+            f"**{atomic_mass_label}**\n\n"
+            f"**{element['symbol']}**\n\n"
             f"{element['nazwa_pl']}"
         )
     )
@@ -984,12 +1306,23 @@ def _render_periodic_table(
 def render_quiz_periodic_table(
     elements: tuple[dict[str, object], ...],
     *,
+    button_height: int = 104,
+    button_width: int = 82,
+    symbol_font_size: int | None = None,
+    table_scale: float = 1.0,
     on_element_click: Callable[[int], None] | None = None,
     quiz_locked: bool = False,
     highlighted_number: int | None = None,
     render_overlay: Callable[[], None] | None = None,
 ) -> None:
-    _render_styles((), 104, 82, quiz_mode=True)
+    _render_styles(
+        (),
+        button_height,
+        button_width,
+        symbol_font_size,
+        table_scale=table_scale,
+        quiz_mode=True,
+    )
     if highlighted_number is not None:
         highlighted_rule = f"""
         <style>
@@ -1604,15 +1937,19 @@ def render() -> None:
         st.session_state.pop(_MINERAL_IMAGE_NAME_KEY, None)
         st.session_state.pop(_MINERAL_IMAGE_PATH_KEY, None)
 
-    selected_families = tuple(
-        st.session_state.get(_SELECTED_FAMILIES_KEY, ())
-    )
-    _render_family_filters(selected_families)
-    button_height, button_width = _render_display_settings()
+    selected_families = render_family_filters()
+    (
+        button_height,
+        button_width,
+        symbol_font_size,
+        table_scale,
+    ) = render_display_settings()
     _render_styles(
         selected_families,
         button_height,
         button_width,
+        symbol_font_size,
+        table_scale=table_scale,
     )
     with st.container(key="chemical-periodic-table-scroll"):
         with st.container(key="chemical-periodic-table-canvas"):

@@ -25,6 +25,7 @@ from features.paintings_world.history import (
     advance_quiz,
     clear_quiz_history,
     delete_quiz,
+    finish_quiz,
     load_quiz_history,
     quiz_statistics,
     record_quiz_item_result,
@@ -791,18 +792,7 @@ def _render_quiz_tab(
     if current_quiz_id is None:
         st.title("Paintings (World)")
         st.caption("Identify the title and artist.")
-        setup_key = "paintings_world_quiz_category_setup"
         selected_categories_key = "paintings_world_quiz_selected_categories"
-        if not st.session_state.get(setup_key, False):
-            if st.button(
-                "Start quiz",
-                key="paintings_world_start_quiz",
-                type="primary",
-            ):
-                st.session_state[setup_key] = True
-                st.rerun()
-            return
-
         categories = tuple(
             sorted(
                 {
@@ -858,7 +848,6 @@ def _render_quiz_tab(
                 st.session_state["paintings_world_current_quiz_id"] = (
                     updated_history.active_quiz_id
                 )
-                st.session_state[setup_key] = False
                 st.rerun()
         return
 
@@ -924,6 +913,24 @@ def _render_quiz_tab(
                         _show_history_error(error)
                     else:
                         st.rerun()
+            if st.button(
+                "End quiz and return to categories",
+                key=f"paintings_world_quiz_end_{active_quiz.quiz_id}",
+                use_container_width=True,
+            ):
+                try:
+                    finish_quiz(active_quiz.quiz_id)
+                except (OSError, ValueError) as error:
+                    _show_history_error(error)
+                else:
+                    st.session_state.pop(
+                        "paintings_world_current_quiz_id",
+                        None,
+                    )
+                    st.session_state[
+                        "paintings_world_quiz_selected_categories"
+                    ] = []
+                    st.rerun()
 
     _render_chat(
         painting,
