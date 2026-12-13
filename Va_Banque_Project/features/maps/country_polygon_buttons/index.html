@@ -1,0 +1,759 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        background: transparent;
+        font-family: sans-serif;
+      }
+
+      #root {
+        position: relative;
+        width: 100%;
+      }
+
+      #root:fullscreen {
+        box-sizing: border-box;
+        width: 100vw;
+        height: 100vh !important;
+        overflow: hidden;
+        background: #000000;
+      }
+
+      #root:fullscreen #quiz-toolbar {
+        color: #ffffff;
+      }
+
+      #root:fullscreen #quiz-progress {
+        color: #dddddd;
+      }
+
+      #quiz-toolbar {
+        box-sizing: border-box;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.6rem 1rem;
+        width: 100%;
+        padding: 0.6rem 0.8rem;
+        color: #111111;
+      }
+
+      #quiz-info,
+      #quiz-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.6rem;
+      }
+
+      #target-country {
+        padding: 0.2rem 0.5rem;
+        border-radius: 0.25rem;
+        background: #222222;
+        color: #ffffff;
+        font-size: 1.15rem;
+        font-weight: 700;
+      }
+
+      #quiz-progress {
+        color: #444444;
+        font-size: 0.95rem;
+      }
+
+      #quiz-actions button {
+        padding: 0.55rem 0.9rem;
+        border: 1px solid #222;
+        border-radius: 0.4rem;
+        background: #ffffff;
+        color: #111111;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      #quiz-actions button:hover {
+        background: #edf3f7;
+      }
+
+      #fullscreen-status {
+        color: #8b1e1e;
+        font-size: 0.85rem;
+      }
+
+      svg {
+        display: block;
+        width: 100%;
+        height: auto;
+        max-height: none;
+        cursor: grab;
+        touch-action: none;
+        user-select: none;
+      }
+
+      svg.is-dragging,
+      svg.is-dragging .country-hit-area {
+        cursor: grabbing;
+      }
+
+      .country-shape {
+        fill: #808080;
+        stroke: #111111;
+        stroke-width: 1.8px;
+        vector-effect: non-scaling-stroke;
+        pointer-events: none;
+        transition: fill 120ms ease, stroke 120ms ease;
+      }
+
+      .country-shape.is-correct {
+        fill: #45a66a;
+        stroke: #111111;
+      }
+
+      .country-shape.is-incorrect {
+        fill: #e36a63;
+        stroke: #111111;
+      }
+
+      .country-hit-area {
+        fill: transparent;
+        stroke: transparent;
+        stroke-width: 9px;
+        vector-effect: non-scaling-stroke;
+        pointer-events: all;
+        cursor: pointer;
+        touch-action: none;
+      }
+
+      .country-hit-area:hover:not([aria-disabled="true"]),
+      .country-hit-area:focus-visible:not([aria-disabled="true"]) {
+        stroke: #111111;
+        stroke-width: 1.8px;
+        outline: none;
+      }
+
+      .country-hit-area[aria-disabled="true"] {
+        cursor: default;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script>
+      const svgNamespace = "http://www.w3.org/2000/svg";
+      const root = document.getElementById("root");
+      const componentInstanceId =
+        window.crypto && typeof window.crypto.randomUUID === "function"
+          ? window.crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      let latestArgs = {};
+      let eventSequence = 0;
+      let mapGroup = null;
+      let mapScale = 1;
+      let horizontalPan = 0;
+      let verticalPan = 0;
+      let pointerDrag = null;
+      let suppressNextClick = false;
+      let viewUpdateTimer = null;
+      let localViewDirty = false;
+      let localViewRevision = 0;
+      let pendingViewSync = null;
+      let feedbackTimer = null;
+      let feedbackInProgress = false;
+
+      const viewBoxWidth = 1400;
+      const viewBoxHeight = 850;
+      const mapCenterX = viewBoxWidth / 2;
+      const mapCenterY = viewBoxHeight / 2;
+      const minScale = 0.5;
+      const maxScale = 3;
+      const maxHorizontalPan = 500;
+      const maxVerticalPan = 350;
+
+      function clamp(value, minimum, maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
+      }
+
+      function applyMapView(scale, panX, panY) {
+        mapScale = clamp(scale, minScale, maxScale);
+        horizontalPan = clamp(panX, -maxHorizontalPan, maxHorizontalPan);
+        verticalPan = clamp(panY, -maxVerticalPan, maxVerticalPan);
+        if (mapGroup) {
+          mapGroup.setAttribute(
+            "transform",
+            `translate(${mapCenterX + horizontalPan} ` +
+              `${mapCenterY + verticalPan}) ` +
+              `scale(${mapScale}) translate(${-mapCenterX} ${-mapCenterY})`
+          );
+        }
+      }
+
+      function sendComponentEvent(eventType, featureId) {
+        const sequence = ++eventSequence;
+        window.parent.postMessage(
+          {
+            isStreamlitMessage: true,
+            type: "streamlit:setComponentValue",
+            value: {
+              event_type: eventType,
+              event_sequence: sequence,
+              event_token: `${componentInstanceId}:${sequence}`,
+              feature_id: featureId,
+              scale: mapScale,
+              horizontal_pan: Math.round(horizontalPan),
+              vertical_pan: Math.round(verticalPan),
+            },
+            dataType: "json",
+          },
+          "*"
+        );
+      }
+
+      function scheduleViewUpdate() {
+        window.clearTimeout(viewUpdateTimer);
+        viewUpdateTimer = window.setTimeout(() => {
+          viewUpdateTimer = null;
+          pendingViewSync = {
+            scale: mapScale,
+            horizontalPan: Math.round(horizontalPan),
+            verticalPan: Math.round(verticalPan),
+            revision: localViewRevision,
+          };
+          sendComponentEvent("view", null);
+        }, 350);
+      }
+
+      function svgUnitsPerPixel(svg) {
+        const bounds = svg.getBoundingClientRect();
+        return Math.max(
+          viewBoxWidth / bounds.width,
+          viewBoxHeight / bounds.height
+        );
+      }
+
+      function mapPointAt(svg, clientX, clientY) {
+        const point = svg.createSVGPoint();
+        point.x = clientX;
+        point.y = clientY;
+        const screenMatrix = svg.getScreenCTM();
+        if (!screenMatrix) {
+          return null;
+        }
+        const mapPoint = point.matrixTransform(screenMatrix.inverse());
+        return { x: mapPoint.x, y: mapPoint.y };
+      }
+
+      function startMapDrag(event, svg) {
+        if (event.button !== 0 || !event.isPrimary) {
+          return;
+        }
+        pointerDrag = {
+          pointerId: event.pointerId,
+          startX: event.clientX,
+          startY: event.clientY,
+          initialPanX: horizontalPan,
+          initialPanY: verticalPan,
+          moved: false,
+        };
+      }
+
+      function moveMapDrag(event, svg) {
+        if (!pointerDrag || pointerDrag.pointerId !== event.pointerId) {
+          return;
+        }
+        const deltaX = event.clientX - pointerDrag.startX;
+        const deltaY = event.clientY - pointerDrag.startY;
+        if (!pointerDrag.moved && Math.hypot(deltaX, deltaY) < 4) {
+          return;
+        }
+        if (!pointerDrag.moved) {
+          pointerDrag.moved = true;
+          window.clearTimeout(viewUpdateTimer);
+          svg.setPointerCapture(event.pointerId);
+          svg.classList.add("is-dragging");
+        }
+        const unitScale = svgUnitsPerPixel(svg);
+        applyMapView(
+          mapScale,
+          pointerDrag.initialPanX + deltaX * unitScale,
+          pointerDrag.initialPanY + deltaY * unitScale
+        );
+        localViewRevision += 1;
+        localViewDirty = true;
+        event.preventDefault();
+      }
+
+      function finishMapDrag(event, svg) {
+        if (!pointerDrag || pointerDrag.pointerId !== event.pointerId) {
+          return;
+        }
+        const wasDragging = pointerDrag.moved;
+        pointerDrag = null;
+        svg.classList.remove("is-dragging");
+        if (!wasDragging) {
+          return;
+        }
+        suppressNextClick = true;
+        window.setTimeout(() => {
+          suppressNextClick = false;
+        }, 400);
+        pendingViewSync = {
+          scale: mapScale,
+          horizontalPan: Math.round(horizontalPan),
+          verticalPan: Math.round(verticalPan),
+          revision: localViewRevision,
+        };
+        sendComponentEvent("view", null);
+      }
+
+      function zoomMap(event, svg) {
+        event.preventDefault();
+        const mapPoint = mapPointAt(svg, event.clientX, event.clientY);
+        if (!mapPoint) {
+          return;
+        }
+        const nextScale = clamp(
+          mapScale * Math.exp(-event.deltaY * 0.0012),
+          minScale,
+          maxScale
+        );
+        if (nextScale === mapScale) {
+          return;
+        }
+        const nextPanX =
+          mapPoint.x -
+          mapCenterX -
+          ((mapPoint.x - mapCenterX - horizontalPan) / mapScale) *
+            nextScale;
+        const nextPanY =
+          mapPoint.y -
+          mapCenterY -
+          ((mapPoint.y - mapCenterY - verticalPan) / mapScale) *
+            nextScale;
+        applyMapView(nextScale, nextPanX, nextPanY);
+        localViewRevision += 1;
+        localViewDirty = true;
+        scheduleViewUpdate();
+      }
+
+      function attachMapInteractions(svg) {
+        svg.addEventListener("pointerdown", (event) => {
+          startMapDrag(event, svg);
+        });
+        svg.addEventListener("pointermove", (event) => {
+          moveMapDrag(event, svg);
+        });
+        svg.addEventListener("pointerup", (event) => {
+          finishMapDrag(event, svg);
+        });
+        svg.addEventListener("pointercancel", (event) => {
+          finishMapDrag(event, svg);
+        });
+        svg.addEventListener(
+          "click",
+          (event) => {
+            if (suppressNextClick) {
+              event.preventDefault();
+              event.stopImmediatePropagation();
+              suppressNextClick = false;
+            }
+          },
+          true
+        );
+        svg.addEventListener("wheel", (event) => {
+          zoomMap(event, svg);
+        }, { passive: false });
+      }
+
+      function postFrameHeight(height) {
+        window.parent.postMessage(
+          {
+            isStreamlitMessage: true,
+            type: "streamlit:setFrameHeight",
+            height: height,
+          },
+          "*"
+        );
+      }
+
+      function fitMapToViewport(svg) {
+        const isFullscreen = Boolean(document.fullscreenElement);
+        const viewportHeight = isFullscreen
+          ? window.innerHeight
+          : window.parent.innerHeight || window.innerHeight || 900;
+        const toolbar = root.querySelector("#quiz-toolbar");
+        const toolbarHeight = toolbar
+          ? Math.ceil(toolbar.getBoundingClientRect().height)
+          : 0;
+        const reservedHeight = isFullscreen ? 16 : 220;
+        const mapHeight = Math.max(
+          300,
+          Math.floor(viewportHeight - reservedHeight - toolbarHeight)
+        );
+        const frameHeight = mapHeight + toolbarHeight;
+        svg.style.height = `${mapHeight}px`;
+        root.style.height = `${frameHeight}px`;
+        postFrameHeight(frameHeight);
+      }
+
+      function updateFullscreenButton() {
+        const button = root.querySelector("#fullscreen-toggle");
+        if (button) {
+          button.textContent = document.fullscreenElement
+            ? "Exit full screen"
+            : "Full screen";
+        }
+      }
+
+      function handleFullscreenChange() {
+        updateFullscreenButton();
+        const svg = root.querySelector("svg");
+        if (svg) {
+          fitMapToViewport(svg);
+        }
+      }
+
+      function toggleFullscreen() {
+        const fullscreenElement = document.fullscreenElement;
+        if (
+          !fullscreenElement &&
+          typeof root.requestFullscreen !== "function"
+        ) {
+          root.querySelector("#fullscreen-status").textContent =
+            "Full-screen mode is unavailable here. Press F11 to enter it.";
+          return;
+        }
+        const transition = fullscreenElement
+          ? document.exitFullscreen()
+          : root.requestFullscreen();
+        Promise.resolve(transition)
+          .then(() => {
+            root.querySelector("#fullscreen-status").textContent = "";
+            updateFullscreenButton();
+          })
+          .catch((error) => {
+            root.querySelector("#fullscreen-status").textContent =
+              `Full-screen mode was denied: ${error.message}. Press F11 to enter it.`;
+          });
+      }
+
+      function makePath(country, className, args) {
+        const path = document.createElementNS(svgNamespace, "path");
+        path.setAttribute("d", country.path);
+        path.setAttribute("fill-rule", "evenodd");
+        path.setAttribute("class", className);
+        path.dataset.countryId = country.feature_id;
+
+        if (className === "country-shape") {
+          path.setAttribute("aria-hidden", "true");
+          return path;
+        }
+
+        path.setAttribute("role", "button");
+        path.setAttribute("tabindex", args.is_complete ? "-1" : "0");
+        path.setAttribute("aria-label", "Country shape");
+        path.setAttribute("aria-disabled", String(args.is_complete));
+
+        const title = document.createElementNS(svgNamespace, "title");
+        title.textContent = "Country shape";
+        path.appendChild(title);
+        return path;
+      }
+
+      function setCountryButtonsDisabled(disabled) {
+        root.querySelectorAll(".country-hit-area").forEach((button) => {
+          button.setAttribute("aria-disabled", String(disabled));
+        });
+      }
+
+      function showGuessFeedback(featureId, isCorrect) {
+        const shape = Array.from(
+          root.querySelectorAll(".country-shape")
+        ).find((countryShape) => countryShape.dataset.countryId === featureId);
+        if (!shape) {
+          return;
+        }
+
+        feedbackInProgress = true;
+        setCountryButtonsDisabled(true);
+        shape.classList.add(isCorrect ? "is-correct" : "is-incorrect");
+        feedbackTimer = window.setTimeout(() => {
+          feedbackTimer = null;
+          if (isCorrect) {
+            sendComponentEvent("correct", featureId);
+            return;
+          }
+          shape.classList.remove("is-incorrect");
+          feedbackInProgress = false;
+          setCountryButtonsDisabled(false);
+          sendComponentEvent("incorrect", featureId);
+        }, 700);
+      }
+
+      function updateQuizToolbar(args) {
+        const targetName = root.querySelector("#target-country");
+        const progress = root.querySelector("#quiz-progress");
+        targetName.textContent = args.is_complete
+          ? "Quiz complete"
+          : args.target_country_name || "";
+        progress.textContent =
+          `Countries found: ${Number(args.progress) || 0} / ` +
+          `${Number(args.total) || 0}`;
+
+        const actions = root.querySelector("#quiz-actions");
+        const restartButton = root.querySelector("#restart-quiz");
+        if (args.is_complete && !restartButton) {
+          const button = document.createElement("button");
+          button.id = "restart-quiz";
+          button.type = "button";
+          button.textContent = "Play again";
+          button.addEventListener("click", () => {
+            sendComponentEvent("restart", null);
+          });
+          actions.appendChild(button);
+        } else if (!args.is_complete && restartButton) {
+          restartButton.remove();
+        }
+      }
+
+      function updateMapViewFromArgs(args) {
+        const incomingView = {
+          scale: clamp(Number(args.scale) || 1, minScale, maxScale),
+          horizontalPan: clamp(
+            Number(args.horizontal_pan) || 0,
+            -maxHorizontalPan,
+            maxHorizontalPan
+          ),
+          verticalPan: clamp(
+            Number(args.vertical_pan) || 0,
+            -maxVerticalPan,
+            maxVerticalPan
+          ),
+        };
+        const matchesView = (expected) =>
+          Math.abs(incomingView.scale - expected.scale) < 0.000001 &&
+          Math.abs(incomingView.horizontalPan - expected.horizontalPan) <=
+            0.5 &&
+          Math.abs(incomingView.verticalPan - expected.verticalPan) <= 0.5;
+
+        if (pendingViewSync && matchesView(pendingViewSync)) {
+          const acknowledgedView = pendingViewSync;
+          pendingViewSync = null;
+          if (acknowledgedView.revision === localViewRevision) {
+            localViewDirty = false;
+            return;
+          }
+        }
+
+        if (
+          Math.abs(incomingView.scale - mapScale) < 0.000001 &&
+          Math.abs(incomingView.horizontalPan - horizontalPan) <= 0.5 &&
+          Math.abs(incomingView.verticalPan - verticalPan) <= 0.5
+        ) {
+          window.clearTimeout(viewUpdateTimer);
+          viewUpdateTimer = null;
+          localViewDirty = false;
+          pendingViewSync = null;
+          return;
+        }
+
+        if (!localViewDirty && !pendingViewSync) {
+          applyMapView(
+            incomingView.scale,
+            incomingView.horizontalPan,
+            incomingView.verticalPan
+          );
+        }
+      }
+
+      function render(args) {
+        const nextArgs = args || {};
+        const existingSvg = root.querySelector("#map-svg");
+        if (existingSvg) {
+          const targetChanged =
+            latestArgs.target_feature_id !== nextArgs.target_feature_id ||
+            latestArgs.is_complete !== nextArgs.is_complete;
+          latestArgs = nextArgs;
+          if (targetChanged) {
+            window.clearTimeout(feedbackTimer);
+            feedbackTimer = null;
+            feedbackInProgress = false;
+            root.querySelectorAll(".country-shape").forEach((shape) => {
+              shape.classList.remove("is-correct", "is-incorrect");
+            });
+            setCountryButtonsDisabled(Boolean(latestArgs.is_complete));
+          }
+          updateQuizToolbar(latestArgs);
+          updateMapViewFromArgs(latestArgs);
+          updateFullscreenButton();
+          fitMapToViewport(existingSvg);
+          return;
+        }
+
+        latestArgs = nextArgs;
+        window.clearTimeout(viewUpdateTimer);
+        window.clearTimeout(feedbackTimer);
+        root.innerHTML = "";
+        pointerDrag = null;
+        feedbackInProgress = false;
+        feedbackTimer = null;
+        localViewDirty = false;
+        localViewRevision = 0;
+        pendingViewSync = null;
+        mapScale = clamp(
+          Number(latestArgs.scale) || 1,
+          minScale,
+          maxScale
+        );
+        horizontalPan = clamp(
+          Number(latestArgs.horizontal_pan) || 0,
+          -maxHorizontalPan,
+          maxHorizontalPan
+        );
+        verticalPan = clamp(
+          Number(latestArgs.vertical_pan) || 0,
+          -maxVerticalPan,
+          maxVerticalPan
+        );
+
+        const countries = latestArgs.countries || [];
+        const svg = document.createElementNS(svgNamespace, "svg");
+        svg.id = "map-svg";
+        svg.setAttribute("viewBox", "0 0 1400 850");
+        svg.setAttribute("role", "group");
+        svg.setAttribute("aria-label", "Clickable map of Europe");
+        svg.setAttribute("preserveAspectRatio", "xMidYMid meet");
+        mapGroup = document.createElementNS(svgNamespace, "g");
+        applyMapView(mapScale, horizontalPan, verticalPan);
+        attachMapInteractions(svg);
+
+        for (const country of countries) {
+          mapGroup.appendChild(
+            makePath(country, "country-shape", latestArgs)
+          );
+        }
+        for (const country of countries) {
+          mapGroup.appendChild(
+            makePath(country, "country-hit-area", latestArgs)
+          );
+        }
+
+        svg.appendChild(mapGroup);
+
+        const toolbar = document.createElement("div");
+        toolbar.id = "quiz-toolbar";
+        const info = document.createElement("div");
+        info.id = "quiz-info";
+        const targetName = document.createElement("strong");
+        targetName.id = "target-country";
+        targetName.textContent = latestArgs.is_complete
+          ? "Quiz complete"
+          : latestArgs.target_country_name || "";
+        const progress = document.createElement("span");
+        progress.id = "quiz-progress";
+        progress.textContent =
+          `Countries found: ${Number(latestArgs.progress) || 0} / ` +
+          `${Number(latestArgs.total) || 0}`;
+        info.appendChild(targetName);
+        info.appendChild(progress);
+
+        const actions = document.createElement("div");
+        actions.id = "quiz-actions";
+        const fullscreenButton = document.createElement("button");
+        fullscreenButton.id = "fullscreen-toggle";
+        fullscreenButton.type = "button";
+        fullscreenButton.addEventListener("click", toggleFullscreen);
+        const closeButton = document.createElement("button");
+        closeButton.id = "close-quiz";
+        closeButton.type = "button";
+        closeButton.textContent = "Close quiz";
+        closeButton.addEventListener("click", () => {
+          sendComponentEvent("close", null);
+        });
+        actions.appendChild(fullscreenButton);
+        actions.appendChild(closeButton);
+
+        if (latestArgs.is_complete) {
+          const restartButton = document.createElement("button");
+          restartButton.id = "restart-quiz";
+          restartButton.type = "button";
+          restartButton.textContent = "Play again";
+          restartButton.addEventListener("click", () => {
+            sendComponentEvent("restart", null);
+          });
+          actions.appendChild(restartButton);
+        }
+
+        const fullscreenStatus = document.createElement("div");
+        fullscreenStatus.id = "fullscreen-status";
+        fullscreenStatus.setAttribute("aria-live", "polite");
+        toolbar.appendChild(info);
+        toolbar.appendChild(actions);
+        toolbar.appendChild(fullscreenStatus);
+        root.appendChild(toolbar);
+        root.appendChild(svg);
+        updateFullscreenButton();
+        fitMapToViewport(svg);
+      }
+
+      function selectCountry(event) {
+        if (latestArgs.is_complete || feedbackInProgress) {
+          return;
+        }
+        const button = event.target.closest(
+          ".country-hit-area[data-country-id]"
+        );
+        if (!button || button.getAttribute("aria-disabled") === "true") {
+          return;
+        }
+        const featureId = button.dataset.countryId;
+        window.clearTimeout(viewUpdateTimer);
+        showGuessFeedback(
+          featureId,
+          featureId === latestArgs.target_feature_id
+        );
+      }
+
+      root.addEventListener("click", selectCountry);
+      root.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          selectCountry(event);
+        }
+      });
+
+      window.addEventListener("resize", () => {
+        const svg = root.querySelector("svg");
+        if (svg) {
+          fitMapToViewport(svg);
+        }
+      });
+      document.addEventListener("fullscreenchange", handleFullscreenChange);
+
+      window.addEventListener("message", (event) => {
+        if (
+          event.source === window.parent &&
+          event.data &&
+          event.data.type === "streamlit:render"
+        ) {
+          render(event.data.args);
+        }
+      });
+
+      window.parent.postMessage(
+        {
+          isStreamlitMessage: true,
+          type: "streamlit:componentReady",
+          apiVersion: 1,
+        },
+        "*"
+      );
+    </script>
+  </body>
+</html>

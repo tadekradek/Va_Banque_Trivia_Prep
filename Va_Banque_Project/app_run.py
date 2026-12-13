@@ -8,6 +8,10 @@ PROJECT_DIR = Path(__file__).resolve().parent
 VENV_PYTHON = PROJECT_DIR / ".venv" / (
     "Scripts/python.exe" if os.name == "nt" else "bin/python"
 )
+if not VENV_PYTHON.is_file():
+    VENV_PYTHON = PROJECT_DIR.parent / ".venv" / (
+        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    )
 
 if VENV_PYTHON.is_file() and Path(sys.executable).resolve() != VENV_PYTHON.resolve():
     subprocess.run(

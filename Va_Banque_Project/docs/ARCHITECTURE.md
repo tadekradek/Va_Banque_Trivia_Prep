@@ -62,5 +62,36 @@
   revealed, model instructions require non-identifying hints; afterward, the
   inventory is available as reference context. Model output is not verified
   factual evidence.
+- Around the World Map has feature-owned navigation and game modes in
+  `features/maps/`. Its data module caches the unified geography CSV once and
+  parses WKT only for requested layers into EPSG:4326 GeoDataFrames from
+  `G:\Geo_database\geography_database.csv`. Country
+  names, Polish geographical names, continent membership, and quiz eligibility
+  are joined by ISO-3 code from `country_metadata.csv`; feature IDs remain the
+  stable selection keys. The Europe quiz overrides matching country outlines
+  with the simplified WKT polygons in repository-root `world_coor.csv`; the
+  unified geography dataset supplies outlines for countries absent from that
+  file. The supplied file has no recorded license, which the quiz identifies
+  as unspecified. The country metadata groups Turkey, Israel, Cyprus, Armenia,
+  Georgia, and Azerbaijan into Europe. `country_mosaic.py` clips the country
+  geometries to a rectangular Europe view, trims far-northern areas, Norway's
+  Jan Mayen, and Portuguese and Spanish outlying islands, projects them to
+  EPSG:3035, assigns any overlapping areas to the smaller country, and
+  coverage-simplifies the shared borders before a feature-owned Streamlit
+  component renders each country as a clickable SVG shape. The source CSV
+  remains unchanged. The quiz starts from a setup panel and then uses the wide
+  app page;
+  its component can request browser fullscreen and sizes the map to the
+  viewport. The country quiz shuffles the selected continent's countries
+  without repetition; incorrect clicks flash red, while correct clicks flash
+  green, update progress, and advance automatically. Its toolbar shows the
+  target and progress, with fullscreen and close controls alongside each
+  other. Users can pan by dragging with the left mouse button and zoom with the
+  mouse wheel. Quiz attempts, incorrect country guesses, and completion state
+  are persisted in `.data/maps_country_quizzes.json`; the Guess Country
+  sidebar exposes per-quiz statistics, deletion, and clear-history controls.
+  The supplied master CSV has repeated IDs in its river, lake, and
+  physical-region layers; uniqueness is checked per requested layer, so those
+  layers must have their IDs corrected before they are used as quiz keys.
 - This foundation assumes local, single-user use; it does not provide
   authentication or multiuser authorization.

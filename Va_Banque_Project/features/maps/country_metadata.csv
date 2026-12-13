@@ -1,0 +1,259 @@
+country_iso_a3,name_en,name_pl,continent,quiz_eligible
+ABW,Aruba,Aruba,North America,False
+AFG,Afghanistan,Afganistan,Asia,True
+AGO,Angola,Angola,Africa,True
+AIA,Anguilla,Anguilla,North America,False
+ALB,Albania,Albania,Europe,True
+ALD,Aland,Wyspy Alandzkie,Europe,False
+AND,Andorra,Andora,Europe,True
+ARE,United Arab Emirates,Zjednoczone Emiraty Arabskie,Asia,True
+ARG,Argentina,Argentyna,South America,True
+ARM,Armenia,Armenia,Europe,True
+ASM,American Samoa,Samoa Amerykańskie,Oceania,False
+ATA,Antarctica,Antarktyda,Antarctica,False
+ATC,Ashmore and Cartier Islands,Wyspy Ashmore i Cartiera,Oceania,False
+ATF,French Southern and Antarctic Lands,Francuskie Terytoria Południowe i Antarktyczne,Seven seas (open ocean),False
+ATG,Antigua and Barbuda,Antigua i Barbuda,North America,True
+AUS,Australia,Australia,Oceania,True
+AUT,Austria,Austria,Europe,True
+AZE,Azerbaijan,Azerbejdżan,Europe,True
+BDI,Burundi,Burundi,Africa,True
+BEL,Belgium,Belgia,Europe,True
+BEN,Benin,Benin,Africa,True
+BFA,Burkina Faso,Burkina Faso,Africa,True
+BGD,Bangladesh,Bangladesz,Asia,True
+BGR,Bulgaria,Bułgaria,Europe,True
+BHR,Bahrain,Bahrajn,Asia,True
+BHS,The Bahamas,Bahamy,North America,True
+BIH,Bosnia and Herzegovina,Bośnia i Hercegowina,Europe,True
+BJN,Bajo Nuevo Bank (Petrel Is.),Bajo Nuevo,North America,True
+BLM,Saint Barthelemy,Saint-Barthélemy,North America,False
+BLR,Belarus,Białoruś,Europe,True
+BLZ,Belize,Belize,North America,True
+BMU,Bermuda,Bermudy,North America,False
+BOL,Bolivia,Boliwia,South America,True
+BRA,Brazil,Brazylia,South America,True
+BRB,Barbados,Barbados,North America,True
+BRI,Brazilian Island,Isla Brasilera,South America,True
+BRN,Brunei,Brunei,Asia,True
+BRT,Bir Tawil,Bir Tawil,Africa,True
+BTN,Bhutan,Bhutan,Asia,True
+BWA,Botswana,Botswana,Africa,True
+CAF,Central African Republic,Republika Środkowoafrykańska,Africa,True
+CAN,Canada,Kanada,North America,True
+CHE,Switzerland,Szwajcaria,Europe,True
+CHL,Chile,Chile,South America,True
+CHN,China,Chińska Republika Ludowa,Asia,True
+CIV,Ivory Coast,Wybrzeże Kości Słoniowej,Africa,True
+CLP,Clipperton Island,Wyspa Clippertona,Seven seas (open ocean),False
+CMR,Cameroon,Kamerun,Africa,True
+CNM,Cyprus No Mans Area,Zielona linia,Asia,True
+COD,Democratic Republic of the Congo,Demokratyczna Republika Konga,Africa,True
+COG,Republic of the Congo,Kongo,Africa,True
+COK,Cook Islands,Wyspy Cooka,Oceania,False
+COL,Colombia,Kolumbia,South America,True
+COM,Comoros,Komory,Africa,True
+CPV,Cabo Verde,Republika Zielonego Przylądka,Africa,True
+CRI,Costa Rica,Kostaryka,North America,True
+CSI,Coral Sea Islands,Wyspy Morza Koralowego,Oceania,False
+CUB,Cuba,Kuba,North America,True
+CUW,Curaçao,Curaçao,North America,False
+CYM,Cayman Islands,Kajmany,North America,False
+CYN,Northern Cyprus,Cypr Północny,Asia,True
+CYP,Cyprus,Cypr,Europe,True
+CZE,Czechia,Czechy,Europe,True
+DEU,Germany,Niemcy,Europe,True
+DJI,Djibouti,Dżibuti,Africa,True
+DMA,Dominica,Dominika,North America,True
+DNK,Denmark,Dania,Europe,True
+DOM,Dominican Republic,Dominikana,North America,True
+DZA,Algeria,Algieria,Africa,True
+ECU,Ecuador,Ekwador,South America,True
+EGY,Egypt,Egipt,Africa,True
+ERI,Eritrea,Erytrea,Africa,True
+ESB,Dhekelia Sovereign Base Area,Dhekelia,Asia,False
+ESP,Spain,Hiszpania,Europe,True
+EST,Estonia,Estonia,Europe,True
+ETH,Ethiopia,Etiopia,Africa,True
+FIN,Finland,Finlandia,Europe,True
+FJI,Fiji,Fidżi,Oceania,True
+FLK,Falkland Islands,Falklandy,South America,False
+FRA,France,Francja,Europe,True
+FRO,Faroe Islands,Wyspy Owcze,Europe,False
+FSM,Federated States of Micronesia,Mikronezja,Oceania,True
+GAB,Gabon,Gabon,Africa,True
+GBR,United Kingdom,Wielka Brytania,Europe,True
+GEO,Georgia,Gruzja,Europe,True
+GGY,Guernsey,Guernsey,Europe,False
+GHA,Ghana,Ghana,Africa,True
+GIB,Gibraltar,Gibraltar,Europe,False
+GIN,Guinea,Gwinea,Africa,True
+GMB,Gambia,Gambia,Africa,True
+GNB,Guinea-Bissau,Gwinea Bissau,Africa,True
+GNQ,Equatorial Guinea,Gwinea Równikowa,Africa,True
+GRC,Greece,Grecja,Europe,True
+GRD,Grenada,Grenada,North America,True
+GRL,Greenland,Grenlandia,North America,False
+GTM,Guatemala,Gwatemala,North America,True
+GUM,Guam,Guam,Oceania,False
+GUY,Guyana,Gujana,South America,True
+HKG,Hong Kong S.A.R.,Hongkong,Asia,False
+HMD,Heard Island and McDonald Islands,Wyspy Heard i McDonalda,Seven seas (open ocean),False
+HND,Honduras,Honduras,North America,True
+HRV,Croatia,Chorwacja,Europe,True
+HTI,Haiti,Haiti,North America,True
+HUN,Hungary,Węgry,Europe,True
+IDN,Indonesia,Indonezja,Asia,True
+IMN,Isle of Man,Wyspa Man,Europe,False
+IND,India,Indie,Asia,True
+IOA,Indian Ocean Territories,Australijskie Terytorium Oceanu Indyjskiego,Asia,False
+IOT,British Indian Ocean Territory,Brytyjskie Terytorium Oceanu Indyjskiego,Seven seas (open ocean),False
+IRL,Ireland,Irlandia,Europe,True
+IRN,Iran,Iran,Asia,True
+IRQ,Iraq,Irak,Asia,True
+ISL,Iceland,Islandia,Europe,True
+ISR,Israel,Izrael,Europe,True
+ITA,Italy,Włochy,Europe,True
+JAM,Jamaica,Jamajka,North America,True
+JEY,Jersey,Jersey,Europe,False
+JOR,Jordan,Jordania,Asia,True
+JPN,Japan,Japonia,Asia,True
+KAB,Baykonur Cosmodrome,Bajkonur,Asia,False
+KAS,Siachen Glacier,Lodowiec Siachen,Asia,False
+KAZ,Kazakhstan,Kazachstan,Asia,True
+KEN,Kenya,Kenia,Africa,True
+KGZ,Kyrgyzstan,Kirgistan,Asia,True
+KHM,Cambodia,Kambodża,Asia,True
+KIR,Kiribati,Kiribati,Oceania,True
+KNA,Saint Kitts and Nevis,Saint Kitts i Nevis,North America,True
+KOR,South Korea,Korea Południowa,Asia,True
+KOS,Kosovo,Kosowo,Europe,True
+KWT,Kuwait,Kuwejt,Asia,True
+LAO,Laos,Laos,Asia,True
+LBN,Lebanon,Liban,Asia,True
+LBR,Liberia,Liberia,Africa,True
+LBY,Libya,Libia,Africa,True
+LCA,Saint Lucia,Saint Lucia,North America,True
+LIE,Liechtenstein,Liechtenstein,Europe,True
+LKA,Sri Lanka,Sri Lanka,Asia,True
+LSO,Lesotho,Lesotho,Africa,True
+LTU,Lithuania,Litwa,Europe,True
+LUX,Luxembourg,Luksemburg,Europe,True
+LVA,Latvia,Łotwa,Europe,True
+MAC,Macao S.A.R,Makau,Asia,False
+MAF,Saint Martin,Saint-Martin,North America,False
+MAR,Morocco,Maroko,Africa,True
+MCO,Monaco,Monako,Europe,True
+MDA,Moldova,Mołdawia,Europe,True
+MDG,Madagascar,Madagaskar,Africa,True
+MDV,Maldives,Malediwy,Seven seas (open ocean),False
+MEX,Mexico,Meksyk,North America,True
+MHL,Marshall Islands,Wyspy Marshalla,Oceania,True
+MKD,North Macedonia,Macedonia Północna,Europe,True
+MLI,Mali,Mali,Africa,True
+MLT,Malta,Malta,Europe,True
+MMR,Myanmar,Mjanma,Asia,True
+MNE,Montenegro,Czarnogóra,Europe,True
+MNG,Mongolia,Mongolia,Asia,True
+MNP,Northern Mariana Islands,Mariany Północne,Oceania,False
+MOZ,Mozambique,Mozambik,Africa,True
+MRT,Mauritania,Mauretania,Africa,True
+MSR,Montserrat,Montserrat,North America,False
+MUS,Mauritius,Mauritius,Seven seas (open ocean),False
+MWI,Malawi,Malawi,Africa,True
+MYS,Malaysia,Malezja,Asia,True
+NAM,Namibia,Namibia,Africa,True
+NCL,New Caledonia,Nowa Kaledonia,Oceania,False
+NER,Niger,Niger,Africa,True
+NFK,Norfolk Island,Norfolk,Oceania,False
+NGA,Nigeria,Nigeria,Africa,True
+NIC,Nicaragua,Nikaragua,North America,True
+NIU,Niue,Niue,Oceania,False
+NLD,Netherlands,Holandia,Europe,True
+NOR,Norway,Norwegia,Europe,True
+NPL,Nepal,Nepal,Asia,True
+NRU,Nauru,Nauru,Oceania,True
+NZL,New Zealand,Nowa Zelandia,Oceania,True
+OMN,Oman,Oman,Asia,True
+PAK,Pakistan,Pakistan,Asia,True
+PAN,Panama,Panama,North America,True
+PCN,Pitcairn Islands,Pitcairn,Oceania,False
+PER,Peru,Peru,South America,True
+PGA,Spratly Islands,Wake,Asia,True
+PHL,Philippines,Filipiny,Asia,True
+PLW,Palau,Palau,Oceania,True
+PNG,Papua New Guinea,Papua-Nowa Gwinea,Oceania,True
+POL,Poland,Polska,Europe,True
+PRI,Puerto Rico,Portoryko,North America,False
+PRK,North Korea,Korea Północna,Asia,True
+PRT,Portugal,Portugalia,Europe,True
+PRY,Paraguay,Paragwaj,South America,True
+PSX,Palestine,Palestyna,Asia,False
+PYF,French Polynesia,Polinezja Francuska,Oceania,False
+QAT,Qatar,Katar,Asia,True
+ROU,Romania,Rumunia,Europe,True
+RUS,Russia,Rosja,Europe,True
+RWA,Rwanda,Rwanda,Africa,True
+SAH,Western Sahara,Sahara Zachodnia,Africa,True
+SAU,Saudi Arabia,Arabia Saudyjska,Asia,True
+SCR,Scarborough Reef,Huangyan Dao,Asia,True
+SDN,Sudan,Sudan,Africa,True
+SDS,South Sudan,Sudan Południowy,Africa,True
+SEN,Senegal,Senegal,Africa,True
+SER,Serranilla Bank,Isla Serranilla,North America,True
+SGP,Singapore,Singapur,Asia,True
+SGS,South Georgia and the Islands,Georgia Południowa i Sandwich Południowy,Seven seas (open ocean),False
+SHN,Saint Helena,Wyspa Świętej Heleny,Seven seas (open ocean),False
+SLB,Solomon Islands,Wyspy Salomona,Oceania,True
+SLE,Sierra Leone,Sierra Leone,Africa,True
+SLV,El Salvador,Salwador,North America,True
+SMR,San Marino,San Marino,Europe,True
+SOL,Somaliland,Somaliland,Africa,True
+SOM,Somalia,Somalia,Africa,True
+SPI,Southern Patagonian Ice Field,Południowy Lądolód Patagoński,South America,True
+SPM,Saint Pierre and Miquelon,Saint-Pierre i Miquelon,North America,False
+SRB,Republic of Serbia,Serbia,Europe,True
+STP,São Tomé and Principe,Wyspy Świętego Tomasza i Książęca,Africa,True
+SUR,Suriname,Surinam,South America,True
+SVK,Slovakia,Słowacja,Europe,True
+SVN,Slovenia,Słowenia,Europe,True
+SWE,Sweden,Szwecja,Europe,True
+SWZ,eSwatini,Eswatini,Africa,True
+SXM,Sint Maarten,Sint Maarten,North America,False
+SYC,Seychelles,Seszele,Seven seas (open ocean),False
+SYR,Syria,Syria,Asia,True
+TCA,Turks and Caicos Islands,Turks i Caicos,North America,False
+TCD,Chad,Czad,Africa,True
+TGO,Togo,Togo,Africa,True
+THA,Thailand,Tajlandia,Asia,True
+TJK,Tajikistan,Tadżykistan,Asia,True
+TKM,Turkmenistan,Turkmenistan,Asia,True
+TLS,East Timor,Timor Wschodni,Asia,True
+TON,Tonga,Tonga,Oceania,True
+TTO,Trinidad and Tobago,Trynidad i Tobago,North America,True
+TUN,Tunisia,Tunezja,Africa,True
+TUR,Turkey,Turcja,Europe,True
+TUV,Tuvalu,Tuvalu,Oceania,True
+TWN,Taiwan,Republika Chińska,Asia,True
+TZA,United Republic of Tanzania,Tanzania,Africa,True
+UGA,Uganda,Uganda,Africa,True
+UKR,Ukraine,Ukraina,Europe,True
+UMI,United States Minor Outlying Islands,Dalekie Wyspy Mniejsze Stanów Zjednoczonych,North America,False
+URY,Uruguay,Urugwaj,South America,True
+USA,United States of America,Stany Zjednoczone,North America,True
+USG,US Naval Base Guantanamo Bay,Naval Station Guantanamo Bay,North America,False
+UZB,Uzbekistan,Uzbekistan,Asia,True
+VAT,Vatican,Watykan,Europe,True
+VCT,Saint Vincent and the Grenadines,Saint Vincent i Grenadyny,North America,True
+VEN,Venezuela,Wenezuela,South America,True
+VGB,British Virgin Islands,Brytyjskie Wyspy Dziewicze,North America,False
+VIR,United States Virgin Islands,Wyspy Dziewicze Stanów Zjednoczonych,North America,False
+VNM,Vietnam,Wietnam,Asia,True
+VUT,Vanuatu,Vanuatu,Oceania,True
+WLF,Wallis and Futuna,Wallis i Futuna,Oceania,False
+WSB,Akrotiri Sovereign Base Area,Akrotiri,Asia,False
+WSM,Samoa,Samoa,Oceania,True
+YEM,Yemen,Jemen,Asia,True
+ZAF,South Africa,Południowa Afryka,Africa,True
+ZMB,Zambia,Zambia,Africa,True
+ZWE,Zimbabwe,Zimbabwe,Africa,True

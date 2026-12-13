@@ -1,4 +1,4 @@
-from components.placeholder import render_placeholder
+from features.maps.navigation import render
 
 
-render_placeholder("Around the World Map")
+render()

@@ -10,7 +10,7 @@
 | Placeholder | Paintings (Poland) | `pages/paintings_poland.py` | `components/placeholder.py` |
 | Spotify-backed randomized song quiz, browser playback, answer reveal, and song-aware GPT chat | Music Trivia | `features/music_trivia/`, `pages/music_trivia.py` | `music_trivia_world.csv`, Spotify Web API and Web Playback SDK, repository-root `.env`, OpenAI Responses API |
 | Placeholder | Dates in Polish History | `pages/dates_in_polish_history.py` | `components/placeholder.py` |
-| Placeholder | Around the World Map | `pages/around_the_world_map.py` | `components/placeholder.py` |
+| Start a full-screen, zoomable and pannable Europe country quiz with SVG country buttons, Polish country names, and persistent quiz history and statistics; includes Turkey, Israel, Cyprus, Armenia, Georgia, and Azerbaijan. Guess Capitals is a placeholder | Around the World Map → Guess Country / Guess Capitals | `features/maps/navigation.py`, `features/maps/guess_country.py`, `features/maps/country_mosaic.py`, `features/maps/quiz_history.py`, `features/maps/quiz_history_ui.py`, `features/maps/country_polygon_buttons/`, `features/maps/guess_capitals.py`, `features/maps/data.py`, `features/maps/country_metadata.csv`, `pages/around_the_world_map.py` | `G:\Geo_database\geography_database.csv`, repository-root `world_coor.csv`, `.data/maps_country_quizzes.json`, `features/maps/country_metadata.csv`, GeoPandas, Shapely |
 | Placeholder | Day in Calendar in Polish History | `pages/day_in_calendar_in_polish_history.py` | `components/placeholder.py` |
 | Placeholder | II World War | `pages/ii_world_war.py` | `components/placeholder.py` |
 | Placeholder | Greek Mythology | `pages/greek_mythology.py` | `components/placeholder.py` |

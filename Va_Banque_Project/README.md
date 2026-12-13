@@ -16,7 +16,9 @@ py -3.14 -m venv .venv
 ```
 
 The launcher selects the project's `.venv` when available. Keep its command
-window open. Alternatively, run `.\.venv\Scripts\python.exe -m streamlit run app.py`.
+window open. If the project `.venv` is absent, it falls back to a
+repository-root `.venv` when available. Alternatively, run
+`.\.venv\Scripts\python.exe -m streamlit run app.py`.
 
 Paintings (World) reads `paintings_world_final.xlsx` from the repository root
 and numbered image files from `G:\Paintings_World`. It saves quiz history in

@@ -13,7 +13,6 @@ PAGES = [
     ("united_states_of_america.py", "United States of America"),
     ("paintings_poland.py", "Paintings (Poland)"),
     ("dates_in_polish_history.py", "Dates in Polish History"),
-    ("around_the_world_map.py", "Around the World Map"),
     ("day_in_calendar_in_polish_history.py", "Day in Calendar in Polish History"),
     ("ii_world_war.py", "II World War"),
     ("which_book_world.py", "Which book is that? (World)"),
@@ -160,6 +159,35 @@ def test_paintings_world_page_loads():
     assert any(
         "paintings-world-image-frame-centered" in markdown.value
         for markdown in app.markdown
+    )
+
+
+def test_around_the_world_map_defaults_to_guess_country():
+    app = (
+        AppTest.from_file(APP_PATH)
+        .run()
+        .switch_page("pages/around_the_world_map.py")
+        .run()
+    )
+
+    assert not app.exception
+    assert app.title[0].value == "Around the World Map"
+    assert app.session_state["maps_tab_selection"] == "Guess Country"
+    assert [radio.label for radio in app.radio] == [
+        "Around the World Map Tabs"
+    ]
+    assert app.subheader[0].value == "Guess Country"
+    assert app.selectbox[0].value == "Europe"
+    assert app.button[0].label == "Start quiz"
+    assert any("full-screen map" in caption.value for caption in app.caption)
+
+    app.session_state["maps_tab_selection"] = "Guess Capitals"
+    app.run()
+
+    assert not app.exception
+    assert any(
+        info.value == "This game mode is coming soon."
+        for info in app.info
     )
 
 
