@@ -1,4 +1,5 @@
-import csv
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import geopandas as gpd
@@ -8,10 +9,12 @@ from shapely import from_wkt
 from shapely.errors import GEOSException
 from shapely.geometry import Point
 
+from shared.config import DATABASE_DIR
 
-GEOGRAPHY_CSV_PATH = Path(r"G:\Geo_database\geography_database.csv")
-COUNTRY_METADATA_PATH = Path(__file__).with_name("country_metadata.csv")
-COUNTRY_SHAPES_CSV_PATH = Path(__file__).resolve().parents[3] / "world_coor.csv"
+
+GEOGRAPHY_DATABASE_PATH = DATABASE_DIR / "geography_database.sqlite3"
+COUNTRY_METADATA_DATABASE_PATH = DATABASE_DIR / "country_metadata.sqlite3"
+COUNTRY_SHAPES_DATABASE_PATH = DATABASE_DIR / "world_coor.sqlite3"
 GEOMETRY_CRS = "EPSG:4326"
 _COUNTRY_SHAPE_NAME_ALIASES = {
     "Czechia": "Czech Republic",
@@ -45,29 +48,24 @@ FEATURE_TYPES = frozenset(
 def _file_signature(path: Path) -> tuple[str, int]:
     resolved_path = path.resolve()
     if not resolved_path.is_file():
-        raise FileNotFoundError(f"Geography data file not found: {resolved_path}")
+        raise FileNotFoundError(f"Dataset database not found: {resolved_path}")
     return str(resolved_path), resolved_path.stat().st_mtime_ns
 
 
 @st.cache_data(show_spinner=False, max_entries=1)
-def _load_features(csv_path: str, modified_at: int) -> pd.DataFrame:
+def _load_features(
+    database_path: str,
+    modified_at: int,
+    feature_type: str | None = None,
+) -> pd.DataFrame:
     del modified_at
-    features = pd.read_csv(
-        csv_path,
-        encoding="utf-8-sig",
-        dtype={
-            "feature_id": "string",
-            "feature_type": "string",
-            "feature_subtype": "string",
-            "name": "string",
-            "country_iso_a3": "string",
-            "geometry_wkt": "string",
-            "source_dataset": "string",
-            "source_license": "string",
-            "source_url": "string",
-        },
-        low_memory=False,
-    )
+    query = 'SELECT * FROM "records"'
+    parameters: tuple[str, ...] = ()
+    if feature_type is not None:
+        query += ' WHERE "feature_type" = ?'
+        parameters = (feature_type,)
+    with closing(sqlite3.connect(database_path)) as connection:
+        features = pd.read_sql_query(query, connection, params=parameters)
     required_columns = {"feature_id", "feature_type", "name", "geometry_wkt"}
     missing_columns = required_columns.difference(features.columns)
     if missing_columns:
@@ -80,19 +78,24 @@ def _load_features(csv_path: str, modified_at: int) -> pd.DataFrame:
     return features
 
 
-def load_features(csv_path: Path = GEOGRAPHY_CSV_PATH) -> pd.DataFrame:
-    path, modified_at = _file_signature(csv_path)
+def load_features(
+    database_path: Path = GEOGRAPHY_DATABASE_PATH,
+) -> pd.DataFrame:
+    path, modified_at = _file_signature(database_path)
     return _load_features(path, modified_at)
 
 
 @st.cache_data(show_spinner=False, max_entries=9)
 def _load_layer(
     feature_type: str,
-    csv_path: str,
+    database_path: str,
     modified_at: int,
 ) -> gpd.GeoDataFrame:
-    features = _load_features(csv_path, modified_at)
-    layer = features.loc[features["feature_type"].eq(feature_type)].copy()
+    layer = _load_features(
+        database_path,
+        modified_at,
+        feature_type,
+    ).copy()
     if layer["feature_id"].duplicated().any():
         raise ValueError(
             f"{feature_type} feature_id values must be unique within the layer."
@@ -103,21 +106,22 @@ def _load_layer(
 
 def get_layer(
     feature_type: str,
-    csv_path: Path = GEOGRAPHY_CSV_PATH,
+    database_path: Path = GEOGRAPHY_DATABASE_PATH,
 ) -> gpd.GeoDataFrame:
     if feature_type not in FEATURE_TYPES:
         raise ValueError(f"Unsupported geography feature type: {feature_type}")
-    path, modified_at = _file_signature(csv_path)
+    path, modified_at = _file_signature(database_path)
     return _load_layer(feature_type, path, modified_at).copy()
 
 
 @st.cache_data(show_spinner=False, max_entries=1)
 def _load_country_metadata(
-    metadata_path: str,
+    database_path: str,
     modified_at: int,
 ) -> pd.DataFrame:
     del modified_at
-    metadata = pd.read_csv(metadata_path, encoding="utf-8-sig")
+    with closing(sqlite3.connect(database_path)) as connection:
+        metadata = pd.read_sql_query('SELECT * FROM "records"', connection)
     required_columns = {
         "country_iso_a3",
         "name_en",
@@ -137,75 +141,62 @@ def _load_country_metadata(
         raise ValueError("Country metadata ISO-3 codes must be unique.")
     if metadata[["name_en", "name_pl", "continent"]].isna().any().any():
         raise ValueError("Country metadata names and continents must be present.")
+    eligible_values = metadata["quiz_eligible"].astype(str).str.strip().str.casefold()
+    if not eligible_values.isin({"true", "false", "1", "0"}).all():
+        raise ValueError("Country metadata quiz_eligible values must be boolean.")
+    metadata["quiz_eligible"] = eligible_values.map(
+        {"true": True, "false": False, "1": True, "0": False}
+    )
     return metadata
 
 
 def load_country_metadata(
-    metadata_path: Path = COUNTRY_METADATA_PATH,
+    database_path: Path = COUNTRY_METADATA_DATABASE_PATH,
 ) -> pd.DataFrame:
-    path, modified_at = _file_signature(metadata_path)
+    path, modified_at = _file_signature(database_path)
     return _load_country_metadata(path, modified_at).copy()
 
 
 @st.cache_data(show_spinner=False, max_entries=1)
 def _load_country_shapes(
-    csv_path: str,
+    database_path: str,
     modified_at: int,
 ) -> gpd.GeoDataFrame:
     del modified_at
-    with Path(csv_path).open(encoding="utf-8-sig", newline="") as csv_file:
-        reader = csv.reader(csv_file, delimiter=" ", skipinitialspace=True)
-        try:
-            columns = next(reader)
-        except StopIteration as error:
-            raise ValueError("Country shape data is empty.") from error
+    with closing(sqlite3.connect(database_path)) as connection:
+        records = pd.read_sql_query('SELECT * FROM "records"', connection).to_dict(
+            orient="records"
+        )
+    if not records:
+        raise ValueError("Country shape database is empty.")
 
-        missing_columns = set(_COUNTRY_SHAPE_COLUMNS).difference(columns)
-        if missing_columns:
+    missing_columns = set(_COUNTRY_SHAPE_COLUMNS).difference(records[0])
+    if missing_columns:
+        raise ValueError(
+            "Country shape database is missing required columns: "
+            + ", ".join(sorted(missing_columns))
+        )
+    for row_number, row in enumerate(records, start=2):
+        if not row["name_en"] or not row["geometry"]:
             raise ValueError(
-                "Country shape data is missing required columns: "
-                + ", ".join(sorted(missing_columns))
+                f"Country shape data has an incomplete row at line {row_number}."
             )
-
-        records = []
-        for line_number, values in enumerate(reader, start=2):
-            if not values:
-                continue
-            if len(values) != len(columns):
-                raise ValueError(
-                    f"Country shape data has an invalid row at line {line_number}."
-                )
-            row = dict(zip(columns, values))
-            if not row["name_en"] or not row["geometry"]:
-                raise ValueError(
-                    f"Country shape data has an incomplete row at line {line_number}."
-                )
-            try:
-                geometry = from_wkt(row["geometry"])
-            except GEOSException as error:
-                raise ValueError(
-                    f"Country shape data has invalid WKT at line {line_number}."
-                ) from error
-            if geometry.is_empty or geometry.geom_type not in {
-                "Polygon",
-                "MultiPolygon",
-            }:
-                raise ValueError(
-                    "Country shape data must contain polygon geometries "
-                    f"(line {line_number})."
-                )
-            if not geometry.is_valid:
-                raise ValueError(
-                    f"Country shape data has an invalid polygon at line {line_number}."
-                )
-            records.append(
-                {
-                    "name_en": row["name_en"],
-                    "name_pl": row["name_pl"],
-                    "continent": row["continent"],
-                    "geometry": geometry,
-                }
+        try:
+            geometry = from_wkt(row["geometry"])
+        except GEOSException as error:
+            raise ValueError(
+                f"Country shape data has invalid WKT at line {row_number}."
+            ) from error
+        if geometry.is_empty or geometry.geom_type not in {"Polygon", "MultiPolygon"}:
+            raise ValueError(
+                "Country shape data must contain polygon geometries "
+                f"(line {row_number})."
             )
+        if not geometry.is_valid:
+            raise ValueError(
+                f"Country shape data has an invalid polygon at line {row_number}."
+            )
+        row["geometry"] = geometry
 
     shapes = gpd.GeoDataFrame(
         records,
@@ -242,13 +233,16 @@ def _apply_country_shape_overrides(
 
 @st.cache_data(show_spinner=False, max_entries=1)
 def _load_countries(
-    csv_path: str,
+    database_path: str,
     modified_at: int,
-    metadata_path: str,
+    metadata_database_path: str,
     metadata_modified_at: int,
 ) -> gpd.GeoDataFrame:
-    countries = _load_layer("country", csv_path, modified_at)
-    metadata = _load_country_metadata(metadata_path, metadata_modified_at)
+    countries = _load_layer("country", database_path, modified_at)
+    metadata = _load_country_metadata(
+        metadata_database_path,
+        metadata_modified_at,
+    )
     metadata_by_iso3 = metadata.set_index("country_iso_a3")
     country_codes = countries["country_iso_a3"]
     missing_metadata = country_codes[~country_codes.isin(metadata_by_iso3.index)]
@@ -274,37 +268,39 @@ def _load_countries(
 
 
 def get_countries(
-    csv_path: Path = GEOGRAPHY_CSV_PATH,
-    metadata_path: Path = COUNTRY_METADATA_PATH,
+    database_path: Path = GEOGRAPHY_DATABASE_PATH,
+    metadata_database_path: Path = COUNTRY_METADATA_DATABASE_PATH,
 ) -> gpd.GeoDataFrame:
-    resolved_csv_path, csv_modified_at = _file_signature(csv_path)
-    resolved_metadata_path, metadata_modified_at = _file_signature(metadata_path)
+    resolved_database_path, database_modified_at = _file_signature(database_path)
+    resolved_metadata_database_path, metadata_modified_at = _file_signature(
+        metadata_database_path
+    )
     return _load_countries(
-        resolved_csv_path,
-        csv_modified_at,
-        resolved_metadata_path,
+        resolved_database_path,
+        database_modified_at,
+        resolved_metadata_database_path,
         metadata_modified_at,
     ).copy()
 
 
 def get_quiz_countries(
     continent: str,
-    csv_path: Path = GEOGRAPHY_CSV_PATH,
-    metadata_path: Path = COUNTRY_METADATA_PATH,
-    country_shapes_path: Path | None = COUNTRY_SHAPES_CSV_PATH,
+    database_path: Path = GEOGRAPHY_DATABASE_PATH,
+    metadata_database_path: Path = COUNTRY_METADATA_DATABASE_PATH,
+    country_shapes_database_path: Path | None = COUNTRY_SHAPES_DATABASE_PATH,
 ) -> gpd.GeoDataFrame:
     if continent not in CONTINENTS:
         raise ValueError(f"Unsupported continent: {continent}")
-    countries = get_countries(csv_path, metadata_path)
+    countries = get_countries(database_path, metadata_database_path)
     quiz_countries = countries.loc[
         countries["continent"].eq(continent) & countries["quiz_eligible"]
     ]
     quiz_countries = quiz_countries.copy()
-    if country_shapes_path is None:
+    if country_shapes_database_path is None:
         return quiz_countries
 
     resolved_shapes_path, shapes_modified_at = _file_signature(
-        country_shapes_path
+        country_shapes_database_path
     )
     shapes = _load_country_shapes(
         resolved_shapes_path,
@@ -313,7 +309,7 @@ def get_quiz_countries(
     return _apply_country_shape_overrides(
         quiz_countries,
         shapes,
-        f"User-provided {Path(resolved_shapes_path).name}",
+        "User-provided world_coor.csv",
     )
 
 

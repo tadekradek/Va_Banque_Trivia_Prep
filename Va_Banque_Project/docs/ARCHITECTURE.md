@@ -8,23 +8,29 @@
   under the Free Chat navigation group calls `features/free_chat/`.
   Placeholder pages use the shared
   `components/placeholder.py` renderer.
-- Chemical Elements Table imports the root `elements_database.xlsx` workbook
-  into a feature-owned SQLite database under `.data/`. The importer preserves
-  worksheet columns, adds verified primary/foreign keys and query indexes, and
-  capitalizes element-name fields and rebuilds the database when the workbook
-  content or importer schema changes. Its data module exposes element and
-  relationship queries; its UI renders the 18-group periodic table and opens
-  fixed-size element detail dialogs. Mineral-name buttons resolve normalized
-  image filenames from `G:\Minerals`; opening an image temporarily replaces
-  the element dialog, which reopens on the Minerals tab when the image closes.
-  Bounded image
-  loading and rendering are shared through `components/image_display.py`.
+- User-provided CSV/XLSX sources and SQLite databases live in the repository-root
+  `data/` directory, outside the Streamlit project and ignored by Git.
+  `import_datasets.py` is an explicit one-time/maintenance command; app startup
+  and reruns never import from or require source spreadsheets/CSVs. Runtime
+  features query their SQLite databases. When an app workflow changes data, its
+  human-readable CSV export in `data/` is updated with the database write.
+- Chemical Elements Table imports the `elements_database.xlsx` workbook into
+  `data/databases/elements_database.sqlite3` through its explicit importer.
+  The importer preserves worksheet columns, adds verified primary/foreign keys
+  and query indexes, and capitalizes element-name fields. The feature also
+  queries SQLite databases imported from its Wikipedia and chemical-inventory
+  CSVs. Its data module exposes element and relationship queries; its UI renders
+  the 18-group periodic table and opens fixed-size element detail dialogs.
+  Mineral-name buttons resolve normalized image filenames from `G:\Minerals`;
+  opening an image temporarily replaces the element dialog, which reopens on
+  the Minerals tab when the image closes. Bounded image loading and rendering
+  are shared through `components/image_display.py`.
 - Flexible GPT uses the shared OpenAI settings and Responses API with initially
   blank context and instructions. Its current conversation is session-scoped;
   each submitted prompt and completed response is persisted for browsing and
   deletion in `.data/free_chat_prompts.json`.
-- Music Trivia keeps CSV parsing and answer matching in
-  `features/music_trivia/data.py`, Spotify OAuth/search in `spotify.py`, and
+- Music Trivia queries its imported SQLite database and keeps answer matching
+  in `features/music_trivia/data.py`, Spotify OAuth/search in `spotify.py`, and
   its quiz/chat UI in `ui.py`. A feature-owned browser component hosts the
   Spotify Web Playback SDK. OAuth tokens remain server-side except for the
   short-lived access token required by the browser player.
@@ -38,38 +44,42 @@
   assembled by each feature. The Study Assistant keeps its editable UI override.
 - If reused, `practice_*` and `study_assistant_*` session-state keys belong to
   their respective features. No page imports another page.
-- `features/paintings_world/data.py` reads the Excel inventory and maps numeric
-  IDs to image files. `history.py` persists quiz painting IDs in the ignored
+- `features/paintings_world/data.py` reads the SQLite inventory and maps numeric
+  IDs to image files. The explicit importer processes the original workbook
+  once; uploads/deletions update SQLite and the external CSV export together.
+  `history.py` persists quiz painting IDs in the ignored
   `.data` directory; overall display counts are derived from those quizzes, so
   deleting one quiz or clearing history resets the relevant counts.
 - The Paintings (World) page has Quiz, Learn, Upload database, and Browse
-  database tabs. Learn reads categories from workbook column F, shuffles each
+  database tabs. Learn reads categories from the inventory's category column,
+  shuffles each
   category into a no-repeat session, and persists progress and deletable
   browsing history through `features/paintings_world/learning_history.py`.
 - The Upload database tab validates image content, checks Polish and English
   titles for duplicates or likely matches, and writes the new numbered image
-  and workbook row. Quiz matching and upload checks share
+  and SQLite row, then synchronizes the CSV export. Quiz matching and upload checks share
   `features/paintings_world/matching.py`. Its fixed OpenAI prompt receives only
   the user-entered painting title, never the uploaded image, and its six-string
   result populates the upload fields.
 - Browse database filters the inventory and opens painting images in dialogs.
-  Confirmed deletion archives the six inventory values as a Python list under
+  Confirmed deletion updates SQLite and the CSV export, archives the six
+  inventory values as a Python list under
   `G:\Paintings_World_Bin\Info`, moves the image to
-  `G:\Paintings_World_Bin\Pictures`, compacts the workbook rows, and reindexes
-  remaining image files. The service rolls file changes back if workbook commit
-  fails.
+  `G:\Paintings_World_Bin\Pictures`, compacts the inventory rows, and reindexes
+  remaining image files. The service rolls file changes back if the database or
+  CSV update fails.
 - The paintings page calls OpenAI only after chat submission. Before answers are
   revealed, model instructions require non-identifying hints; afterward, the
   inventory is available as reference context. Model output is not verified
   factual evidence.
 - Around the World Map has feature-owned navigation and game modes in
-  `features/maps/`. Its data module caches the unified geography CSV once and
-  parses WKT only for requested layers into EPSG:4326 GeoDataFrames from
-  `G:\Geo_database\geography_database.csv`. Country
-  names, Polish geographical names, continent membership, and quiz eligibility
-  are joined by ISO-3 code from `country_metadata.csv`; feature IDs remain the
+  `features/maps/`. Its data module queries the imported geography database and
+  parses WKT only for requested layers into EPSG:4326 GeoDataFrames.
+  Country names, Polish geographical names, continent membership, and quiz
+  eligibility are joined by ISO-3 code from the imported country-metadata
+  database; feature IDs remain the
   stable selection keys. The Europe quiz overrides matching country outlines
-  with the simplified WKT polygons in repository-root `world_coor.csv`; the
+  with the simplified WKT polygons in the imported `world_coor.sqlite3`; the
   unified geography dataset supplies outlines for countries absent from that
   file. The supplied file has no recorded license, which the quiz identifies
   as unspecified. The country metadata groups Turkey, Israel, Cyprus, Armenia,
@@ -79,7 +89,7 @@
   EPSG:3035, assigns any overlapping areas to the smaller country, and
   coverage-simplifies the shared borders before a feature-owned Streamlit
   component renders each country as a clickable SVG shape. The source CSV
-  remains unchanged. The quiz starts from a setup panel and then uses the wide
+  remains an external archive. The quiz starts from a setup panel and then uses the wide
   app page;
   its component can request browser fullscreen and sizes the map to the
   viewport. The country quiz shuffles the selected continent's countries

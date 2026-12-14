@@ -11,6 +11,7 @@ from features.music_trivia.data import (
 from features.music_trivia.spotify import SpotifyTrackNotFound, search_song
 from features.music_trivia import ui as music_trivia_ui
 from streamlit.testing.v1 import AppTest
+from shared.tabular_database import import_csv
 
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
@@ -24,7 +25,9 @@ def test_load_songs_and_accept_one_collaborating_artist(tmp_path):
         encoding="utf-8",
     )
 
-    songs = load_songs(csv_path)
+    database_path = tmp_path / "songs.sqlite3"
+    import_csv(csv_path, database_path)
+    songs = load_songs(database_path)
 
     assert songs == (Song(1, "Artist One & Artist Two", "Song Title", 1984),)
     assert artist_credits((songs[0].artist,)) == ("Artist One", "Artist Two")
@@ -39,8 +42,8 @@ def test_load_songs_rejects_rows_with_extra_columns(tmp_path):
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="more values than its header"):
-        load_songs(csv_path)
+    with pytest.raises(ValueError, match="does not match its header width"):
+        import_csv(csv_path, tmp_path / "songs.sqlite3")
 
 
 def test_search_song_maps_spotify_track_details():

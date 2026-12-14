@@ -8,12 +8,13 @@ from streamlit.testing.v1 import AppTest
 
 from features.maps import country_mosaic, guess_country, quiz_history
 from features.maps.data import (
-    COUNTRY_METADATA_PATH,
+    COUNTRY_METADATA_DATABASE_PATH,
     find_country_id_at_point,
     get_layer,
     get_quiz_countries,
     load_country_metadata,
 )
+from shared.tabular_database import import_csv
 
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
@@ -86,12 +87,14 @@ def test_country_layer_joins_polish_names_and_selects_by_continent(tmp_path):
         writer = csv.DictWriter(csv_file, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
+    geography_database_path = tmp_path / "geography.sqlite3"
+    import_csv(geography_path, geography_database_path, indexes=("feature_type",))
 
     countries = get_quiz_countries(
         "Europe",
-        csv_path=geography_path,
-        metadata_path=COUNTRY_METADATA_PATH,
-        country_shapes_path=None,
+        database_path=geography_database_path,
+        metadata_database_path=COUNTRY_METADATA_DATABASE_PATH,
+        country_shapes_database_path=None,
     )
 
     assert len(countries) == 1
@@ -103,7 +106,7 @@ def test_country_layer_joins_polish_names_and_selects_by_continent(tmp_path):
     assert find_country_id_at_point(countries, longitude=19, latitude=52) == "country:POL"
     assert find_country_id_at_point(countries, longitude=0, latitude=0) is None
     with pytest.raises(ValueError, match="must be unique within the layer"):
-        get_layer("river", csv_path=geography_path)
+        get_layer("river", database_path=geography_database_path)
 
 
 def test_quiz_countries_use_supplied_shapes_and_keep_fallbacks(tmp_path):
@@ -146,6 +149,8 @@ def test_quiz_countries_use_supplied_shapes_and_keep_fallbacks(tmp_path):
                     "source_url": "https://example.com/",
                 }
             )
+    geography_database_path = tmp_path / "geography.sqlite3"
+    import_csv(geography_path, geography_database_path)
 
     supplied_polygons = {
         "Poland": "POLYGON ((15 50, 24 50, 24 54, 15 54, 15 50))",
@@ -165,12 +170,18 @@ def test_quiz_countries_use_supplied_shapes_and_keep_fallbacks(tmp_path):
         writer.writerow(("name_en", "name_pl", "continent", "geometry"))
         for name, geometry_wkt in supplied_polygons.items():
             writer.writerow((name, name, "Europe", geometry_wkt))
+    country_shapes_database_path = tmp_path / "country-shapes.sqlite3"
+    import_csv(
+        country_shapes_path,
+        country_shapes_database_path,
+        delimiter=" ",
+    )
 
     countries = get_quiz_countries(
         "Europe",
-        csv_path=geography_path,
-        metadata_path=COUNTRY_METADATA_PATH,
-        country_shapes_path=country_shapes_path,
+        database_path=geography_database_path,
+        metadata_database_path=COUNTRY_METADATA_DATABASE_PATH,
+        country_shapes_database_path=country_shapes_database_path,
     ).set_index("country_iso_a3")
 
     assert countries.loc["POL", "geometry"].equals(

@@ -20,17 +20,28 @@ window open. If the project `.venv` is absent, it falls back to a
 repository-root `.venv` when available. Alternatively, run
 `.\.venv\Scripts\python.exe -m streamlit run app.py`.
 
-Paintings (World) reads `paintings_world_final.xlsx` from the repository root
-and numbered image files from `G:\Paintings_World`. It saves quiz history in
-this project's ignored `.data` directory. Its painting assistant uses the
+Dataset source files and SQLite databases live in the repository-root `data/`
+directory, outside this project and ignored by Git. Each source file is imported
+once; app features query SQLite databases and do not read workbooks or CSVs at
+startup. After placing the supplied source files in `../data/`, initialize or
+refresh the databases from this project directory with:
+
+```powershell
+.\.venv\Scripts\python.exe import_datasets.py
+```
+
+The importer skips existing databases. Add `--force` only when intentionally
+refreshing static datasets; the app-managed painting database is never
+overwritten by that option and can be restored from its CSV export if needed.
+Painting uploads and deletions update
+the SQLite inventory and `../data/paintings_world_final.csv` together; that CSV
+is an easy-to-open export, not an app input. Numbered image files remain in
+`G:\Paintings_World`. Quiz history and other session-persistent app data remain
+in this project's ignored `.data` directory. The painting assistant uses the
 OpenAI Responses API. Set `OPENAI_API_KEY` in this project's `.env` or the
-repository-root `.env`; the repository-root value takes precedence. Learn
-sessions and their browsing history are also saved in `.data`. Never commit
-keys. The Upload database tab accepts JPG, PNG, and WEBP files and adds the
-image and painting details to the same workbook and image folder. Once a valid
-image is selected, its chat assistant searches public sources, shows citations,
-and can fill requested painting details in the matching form fields. The app
-has no authentication or multiuser access controls; use it locally.
+repository-root `.env`; the repository-root value takes precedence. Never
+commit keys. The app has no authentication or multiuser access controls; use
+it locally.
 Chatbot system instructions are stored in the project's `chatbot_instructions/`
 directory as individual UTF-8 `.txt` files, named by page, tab, and chat number.
 

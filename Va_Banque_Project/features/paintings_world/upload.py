@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
 import json
@@ -11,13 +10,15 @@ import re
 import tempfile
 from uuid import uuid4
 
-from openpyxl import load_workbook
 from PIL import Image, UnidentifiedImageError
 
 from features.paintings_world.data import (
+    CSV_PATH,
+    DATABASE_PATH,
     IMAGES_DIRECTORY,
-    WORKBOOK_PATH,
     preferred_painting_image_path,
+    read_painting_inventory,
+    save_painting_inventory,
 )
 from features.paintings_world.matching import (
     levenshtein_distance,
@@ -122,25 +123,27 @@ def _normalised_titles(details: PaintingDetails) -> tuple[str, str]:
     )
 
 
-def _row_titles(sheet, row_number: int) -> tuple[str, str]:
+def _row_titles(values: tuple[object, ...]) -> tuple[str, str]:
     return tuple(
-        str(sheet.cell(row=row_number, column=column).value or "").strip()
+        str(values[column - 1] or "").strip()
+        if column <= len(values)
+        else ""
         for column in _TITLE_COLUMNS
     )
 
 
 def _existing_matches(
-    sheet,
+    rows: dict[int, tuple[object, ...]],
     details: PaintingDetails,
 ) -> tuple[tuple[SimilarPainting, ...], tuple[SimilarPainting, ...]]:
     incoming_titles = _normalised_titles(details)
     exact_matches: list[SimilarPainting] = []
     similar_matches: list[tuple[int, SimilarPainting]] = []
-    for row_number in range(2, sheet.max_row + 1):
-        painting_id = sheet.cell(row=row_number, column=1).value
+    for values in rows.values():
+        painting_id = values[0] if values else None
         if painting_id is None or not str(painting_id).strip():
             continue
-        existing_titles = _row_titles(sheet, row_number)
+        existing_titles = _row_titles(values)
         normalised_existing = tuple(
             normalise_answer(title) for title in existing_titles
         )
@@ -150,7 +153,7 @@ def _existing_matches(
                     painting_id=str(painting_id),
                     polish_title=existing_titles[0],
                     english_title=existing_titles[1],
-                    artist=str(sheet.cell(row=row_number, column=4).value or ""),
+                    artist=str(values[3] or "") if len(values) > 3 else "",
                 )
             )
             continue
@@ -180,7 +183,7 @@ def _existing_matches(
                         painting_id=str(painting_id),
                         polish_title=existing_titles[0],
                         english_title=existing_titles[1],
-                        artist=str(sheet.cell(row=row_number, column=4).value or ""),
+                        artist=str(values[3] or "") if len(values) > 3 else "",
                     ),
                 )
             )
@@ -204,11 +207,12 @@ def _numeric_id(value: object) -> int | None:
     return None
 
 
-def _next_painting_id(sheet) -> str:
+def _next_painting_id(rows: dict[int, tuple[object, ...]]) -> str:
     used_ids = {
         painting_id
-        for row in sheet.iter_rows(min_row=2, min_col=1, max_col=1, values_only=True)
-        if (painting_id := _numeric_id(row[0])) is not None
+        for values in rows.values()
+        if values
+        and (painting_id := _numeric_id(values[0])) is not None
     }
     used_ids.update(
         image_id
@@ -219,15 +223,20 @@ def _next_painting_id(sheet) -> str:
     return str(max(used_ids, default=-1) + 1)
 
 
-def _first_empty_row(sheet) -> int:
-    for row_number in range(2, sheet.max_row + 1):
+def _first_empty_row(
+    rows: dict[int, tuple[object, ...]],
+    max_row: int,
+) -> int:
+    for row_number in range(2, max_row + 1):
+        values = rows.get(row_number, ())
         if all(
-            cell.value is None
-            or (isinstance(cell.value, str) and not cell.value.strip())
-            for cell in sheet[row_number][:8]
+            column >= len(values)
+            or values[column] is None
+            or (isinstance(values[column], str) and not values[column].strip())
+            for column in range(8)
         ):
             return row_number
-    return sheet.max_row + 1
+    return max_row + 1
 
 
 def _is_blank(value: object) -> bool:
@@ -261,18 +270,6 @@ def _delete_archive_paths(
     return info_path, image_path
 
 
-def _copy_row_style(sheet, source_row: int, target_row: int) -> None:
-    if source_row <= 1:
-        return
-    for column in range(1, 9):
-        source = sheet.cell(row=source_row, column=column)
-        target = sheet.cell(row=target_row, column=column)
-        if source.has_style:
-            target._style = copy(source._style)
-        if source.number_format:
-            target.number_format = source.number_format
-
-
 def _remove_temp_file(path: Path | None) -> None:
     if path is None:
         return
@@ -292,30 +289,25 @@ def add_painting(
     image_extension = validate_image_upload(image_bytes)
     if not IMAGES_DIRECTORY.is_dir():
         raise ValueError(f"Painting image folder not found: {IMAGES_DIRECTORY}")
-    if not WORKBOOK_PATH.is_file():
-        raise ValueError(f"Paintings workbook not found: {WORKBOOK_PATH}")
+    if not DATABASE_PATH.is_file():
+        raise ValueError(f"Paintings database not found: {DATABASE_PATH}")
 
-    workbook = load_workbook(WORKBOOK_PATH)
+    headers, rows, max_row = read_painting_inventory(DATABASE_PATH)
     image_temp_path: Path | None = None
-    workbook_temp_path: Path | None = None
     image_path: Path | None = None
     try:
-        if not workbook.worksheets:
-            raise ValueError("The paintings workbook does not contain a worksheet.")
-        sheet = workbook.worksheets[0]
-        exact_matches, similar_matches = _existing_matches(sheet, details)
+        exact_matches, similar_matches = _existing_matches(rows, details)
         if exact_matches:
             raise ExactDuplicateError(exact_matches)
         if similar_matches and not confirm_similar:
             raise SimilarTitlesError(similar_matches)
 
-        painting_id = _next_painting_id(sheet)
+        painting_id = _next_painting_id(rows)
         image_path = IMAGES_DIRECTORY / f"{painting_id}{image_extension}"
         if image_path.exists():
             raise FileExistsError(f"Image already exists for painting ID {painting_id}.")
 
-        new_row = _first_empty_row(sheet)
-        _copy_row_style(sheet, new_row - 1, new_row)
+        new_row = _first_empty_row(rows, max_row)
         row_values = (
             int(painting_id),
             details.polish_title.strip(),
@@ -323,11 +315,11 @@ def add_painting(
             details.artist.strip(),
             None,
             details.category.strip(),
-            details.subcategory.strip(),
+            details.subcategory.strip() or None,
             details.year.strip(),
         )
-        for column, value in enumerate(row_values, start=1):
-            sheet.cell(row=new_row, column=column, value=value)
+        rows[new_row] = row_values + (None,) * max(0, len(headers) - len(row_values))
+        max_row = max(max_row, new_row)
 
         with tempfile.NamedTemporaryFile(
             prefix="painting-upload-",
@@ -340,24 +332,18 @@ def add_painting(
             image_temp.flush()
             os.fsync(image_temp.fileno())
 
-        with tempfile.NamedTemporaryFile(
-            prefix="paintings-workbook-",
-            suffix=".xlsx",
-            dir=WORKBOOK_PATH.parent,
-            delete=False,
-        ) as workbook_temp:
-            workbook_temp_path = Path(workbook_temp.name)
-        workbook.save(workbook_temp_path)
-        workbook.close()
-
         if image_path.exists():
             raise FileExistsError(f"Image already exists for painting ID {painting_id}.")
         os.replace(image_temp_path, image_path)
         image_temp_path = None
         try:
-            os.replace(workbook_temp_path, WORKBOOK_PATH)
-            workbook_temp_path = None
-        except OSError:
+            save_painting_inventory(
+                rows,
+                max_row,
+                database_path=DATABASE_PATH,
+                csv_path=CSV_PATH,
+            )
+        except Exception:
             _remove_temp_file(image_path)
             image_path = None
             raise
@@ -365,8 +351,6 @@ def add_painting(
         return UploadResult(painting_id=painting_id, image_path=image_path)
     finally:
         _remove_temp_file(image_temp_path)
-        _remove_temp_file(workbook_temp_path)
-        workbook.close()
 
 
 def delete_painting(
@@ -377,15 +361,15 @@ def delete_painting(
     numeric_painting_id = _numeric_id(painting_id)
     if numeric_painting_id is None:
         raise ValueError(f"Painting ID must be numeric: {painting_id!r}")
-    if not WORKBOOK_PATH.is_file():
-        raise ValueError(f"Paintings workbook not found: {WORKBOOK_PATH}")
+    if not DATABASE_PATH.is_file():
+        raise ValueError(f"Paintings database not found: {DATABASE_PATH}")
     if not IMAGES_DIRECTORY.is_dir():
         raise ValueError(f"Painting image folder not found: {IMAGES_DIRECTORY}")
 
-    workbook = load_workbook(WORKBOOK_PATH)
-    workbook_temp_path: Path | None = None
+    headers, inventory_rows, original_max_row = read_painting_inventory(
+        DATABASE_PATH
+    )
     info_temp_path: Path | None = None
-    workbook_is_open = True
     committed = False
     info_archived = False
     staged_images: list[tuple[Path, Path]] = []
@@ -400,17 +384,17 @@ def delete_painting(
     quarantined_duplicate_image_paths: tuple[Path, ...] = ()
 
     try:
-        if not workbook.worksheets:
-            raise ValueError("The paintings workbook does not contain a worksheet.")
-        sheet = workbook.worksheets[0]
-        column_count = max(8, sheet.max_column)
-        original_max_row = sheet.max_row
+        column_count = max(8, len(headers))
+        updated_inventory_rows = dict(inventory_rows)
         row_values = [
             (
                 row_number,
                 tuple(
-                    sheet.cell(row=row_number, column=column).value
-                    for column in range(1, column_count + 1)
+                    inventory_rows.get(row_number, ())
+                )
+                + (None,) * max(
+                    0,
+                    column_count - len(inventory_rows.get(row_number, ())),
                 ),
             )
             for row_number in range(2, original_max_row + 1)
@@ -444,7 +428,7 @@ def delete_painting(
                     f"Inventory row {row_number} has content but no numeric ID."
                 )
             if row_id in seen_ids:
-                raise ValueError(f"Duplicate painting ID in workbook: {row_id}")
+                raise ValueError(f"Duplicate painting ID in database: {row_id}")
             seen_ids.add(row_id)
             records.append((row_id, values))
 
@@ -580,24 +564,16 @@ def delete_painting(
 
         for new_id, (_, values) in enumerate(survivors):
             new_row = new_id + 2
-            for column in range(1, column_count + 1):
-                value = new_id if column == 1 else values[column - 1]
-                sheet.cell(row=new_row, column=column).value = value
+            updated_values = list(values)
+            for column in range(column_count):
+                if column >= len(updated_values):
+                    updated_values.append(None)
+                if column == 0:
+                    updated_values[column] = new_id
+            updated_inventory_rows[new_row] = tuple(updated_values)
         final_row = len(survivors) + 1
         for row_number in range(final_row + 1, last_inventory_row + 1):
-            for column in range(1, column_count + 1):
-                sheet.cell(row=row_number, column=column).value = None
-
-        with tempfile.NamedTemporaryFile(
-            prefix="paintings-workbook-delete-",
-            suffix=".xlsx",
-            dir=WORKBOOK_PATH.parent,
-            delete=False,
-        ) as workbook_temp:
-            workbook_temp_path = Path(workbook_temp.name)
-        workbook.save(workbook_temp_path)
-        workbook.close()
-        workbook_is_open = False
+            updated_inventory_rows[row_number] = (None,) * column_count
 
         info_temp_path = info_directory / f".delete-{uuid4().hex}.tmp"
         info_temp_path.write_text(
@@ -656,8 +632,12 @@ def delete_painting(
         os.replace(info_temp_path, archived_info_path)
         info_temp_path = None
         info_archived = True
-        os.replace(workbook_temp_path, WORKBOOK_PATH)
-        workbook_temp_path = None
+        save_painting_inventory(
+            updated_inventory_rows,
+            original_max_row,
+            database_path=DATABASE_PATH,
+            csv_path=CSV_PATH,
+        )
         committed = True
         return DeleteResult(
             painting_id=str(numeric_painting_id),
@@ -667,8 +647,6 @@ def delete_painting(
             quarantined_duplicate_image_paths=quarantined_duplicate_image_paths,
         )
     finally:
-        if workbook_is_open:
-            workbook.close()
         if not committed:
             if info_archived and archived_info_path is not None:
                 _remove_temp_file(archived_info_path)
@@ -691,4 +669,3 @@ def delete_painting(
                 if staged_path.exists():
                     os.replace(staged_path, source_path)
         _remove_temp_file(info_temp_path)
-        _remove_temp_file(workbook_temp_path)

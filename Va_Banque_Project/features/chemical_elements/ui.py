@@ -10,7 +10,6 @@ import streamlit as st
 
 from components.image_display import render_bounded_image
 from features.chemical_elements.data import (
-    ensure_database,
     get_element_connections,
     get_element_inventory_properties,
     get_elements,
@@ -1921,7 +1920,6 @@ def show_element_dialog(
 
 
 def render() -> None:
-    ensure_database()
     elements = get_elements()
     if not elements:
         raise ValueError("The chemical-elements database contains no elements.")

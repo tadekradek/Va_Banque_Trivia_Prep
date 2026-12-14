@@ -618,7 +618,6 @@ def render() -> None:
         st.session_state.pop(key, None)
 
     try:
-        data.ensure_database()
         elements = tuple(data.get_elements())
         history = quiz_history.load_quiz_history()
         if not st.session_state.get(_QUIZ_SESSION_INITIALIZED_KEY):

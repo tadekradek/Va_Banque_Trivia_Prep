@@ -1,8 +1,8 @@
 import ast
+import csv
 from io import BytesIO
 from pathlib import Path
 
-from openpyxl import load_workbook
 from openpyxl import Workbook
 from PIL import Image
 import pytest
@@ -73,29 +73,68 @@ def _details(
     )
 
 
+def _read_row(database_path: Path, row_number: int) -> tuple[object, ...]:
+    headers, rows, _ = data.read_painting_inventory(database_path)
+    return rows.get(row_number, (None,) * len(headers))
+
+
+def _set_row(
+    database_path: Path,
+    row_number: int,
+    values: tuple[object, ...],
+    *,
+    max_row: int | None = None,
+) -> None:
+    headers, rows, current_max_row = data.read_painting_inventory(database_path)
+    rows[row_number] = values
+    data.save_painting_inventory(
+        rows,
+        max(current_max_row, row_number, max_row or 0),
+        database_path=database_path,
+        csv_path=upload.CSV_PATH,
+    )
+
+
 @pytest.fixture
 def upload_paths(tmp_path, monkeypatch):
     workbook_path = tmp_path / "paintings.xlsx"
+    database_path = tmp_path / "paintings.sqlite3"
+    csv_path = tmp_path / "paintings.csv"
     images_path = tmp_path / "images"
     images_path.mkdir()
     _create_workbook(workbook_path)
+    data.import_paintings_workbook(workbook_path, database_path, csv_path)
     Image.new("RGB", (2, 2)).save(images_path / "0.jpg")
-    monkeypatch.setattr(upload, "WORKBOOK_PATH", workbook_path)
+    monkeypatch.setattr(upload, "DATABASE_PATH", database_path)
+    monkeypatch.setattr(upload, "CSV_PATH", csv_path)
     monkeypatch.setattr(upload, "IMAGES_DIRECTORY", images_path)
-    return workbook_path, images_path
+    return database_path, images_path
+
+
+def test_paintings_inventory_can_be_restored_from_its_csv_export(tmp_path):
+    source_path = tmp_path / "source.xlsx"
+    first_database_path = tmp_path / "first.sqlite3"
+    csv_path = tmp_path / "paintings.csv"
+    restored_database_path = tmp_path / "restored.sqlite3"
+    _create_workbook(source_path)
+    data.import_paintings_workbook(source_path, first_database_path, csv_path)
+
+    data.import_paintings_csv(csv_path, restored_database_path, csv_path)
+
+    assert data.read_painting_inventory(restored_database_path) == (
+        data.read_painting_inventory(first_database_path)
+    )
 
 
 def test_add_painting_appends_inventory_and_numbered_image(upload_paths):
-    workbook_path, images_path = upload_paths
+    database_path, images_path = upload_paths
 
     result = add_painting(_image_bytes(), _details())
 
     assert result.painting_id == "1"
     assert result.image_path == images_path / "1.png"
     assert result.image_path.is_file()
-    workbook = load_workbook(workbook_path, data_only=True)
-    row = list(workbook.active.iter_rows(min_row=3, max_row=3, values_only=True))[0]
-    workbook.close()
+    row = _read_row(database_path, 3)
     assert row == (
         1,
         "Nowy obraz",
@@ -106,14 +145,27 @@ def test_add_painting_appends_inventory_and_numbered_image(upload_paths):
         None,
         "1400",
     )
+    with upload.CSV_PATH.open(
+        encoding="utf-8-sig",
+        newline="",
+    ) as csv_file:
+        exported_rows = list(csv.reader(csv_file))
+    assert exported_rows[2] == [
+        "1",
+        "Nowy obraz",
+        "New painting",
+        "Example artist",
+        "",
+        "Example category",
+        "",
+        "1400",
+    ]
 
 
 def test_add_painting_uses_first_empty_row_before_later_inventory_entries(
     upload_paths,
 ):
-    workbook_path, images_path = upload_paths
-    workbook = load_workbook(workbook_path)
-    sheet = workbook.active
+    database_path, images_path = upload_paths
     existing_row = (
         1,
         "Existing title",
@@ -124,20 +176,13 @@ def test_add_painting_uses_first_empty_row_before_later_inventory_entries(
         "Existing subcategory",
         "1500",
     )
-    for column, value in enumerate(existing_row, start=1):
-        sheet.cell(row=4, column=column, value=value)
-    workbook.save(workbook_path)
-    workbook.close()
+    _set_row(database_path, 4, existing_row)
     Image.new("RGB", (2, 2)).save(images_path / "1.jpg")
 
     result = add_painting(_image_bytes(), _details())
 
     assert result.painting_id == "2"
-    workbook = load_workbook(workbook_path, data_only=True)
-    sheet = workbook.active
-    inserted_row = tuple(
-        sheet.cell(row=3, column=column).value for column in range(1, 9)
-    )
+    inserted_row = _read_row(database_path, 3)
     assert inserted_row == (
         2,
         "Nowy obraz",
@@ -148,16 +193,11 @@ def test_add_painting_uses_first_empty_row_before_later_inventory_entries(
         None,
         "1400",
     )
-    assert tuple(
-        sheet.cell(row=4, column=column).value for column in range(1, 9)
-    ) == existing_row
-    workbook.close()
+    assert _read_row(database_path, 4) == existing_row
 
 
 def test_delete_archives_reindexes_and_allows_upload_at_end(upload_paths, tmp_path):
-    workbook_path, images_path = upload_paths
-    workbook = load_workbook(workbook_path)
-    sheet = workbook.active
+    database_path, images_path = upload_paths
     survivor_row = (
         1,
         "Survivor title",
@@ -168,12 +208,9 @@ def test_delete_archives_reindexes_and_allows_upload_at_end(upload_paths, tmp_pa
         "Survivor subcategory",
         "1500",
     )
-    for column, value in enumerate(survivor_row, start=1):
-        sheet.cell(row=3, column=column, value=value)
-    sheet.cell(row=10, column=7, value="Ruch i polozenie")
-    sheet.cell(row=11, column=7, value="Urzad")
-    workbook.save(workbook_path)
-    workbook.close()
+    _set_row(database_path, 3, survivor_row)
+    _set_row(database_path, 10, (None, None, None, None, None, None, "Ruch i polozenie"))
+    _set_row(database_path, 11, (None, None, None, None, None, None, "Urzad"))
     survivor_image = BytesIO()
     Image.new("RGB", (3, 3), color="blue").save(survivor_image, format="JPEG")
     (images_path / "1.jpg").write_bytes(survivor_image.getvalue())
@@ -204,34 +241,22 @@ def test_delete_archives_reindexes_and_allows_upload_at_end(upload_paths, tmp_pa
     assert (images_path / "0.jpg").read_bytes() == survivor_image_bytes
     assert not (images_path / "1.jpg").exists()
 
-    workbook = load_workbook(workbook_path, data_only=True)
-    sheet = workbook.active
-    assert tuple(
-        sheet.cell(row=2, column=column).value for column in range(1, 9)
-    ) == (0, *survivor_row[1:])
-    assert all(
-        sheet.cell(row=3, column=column).value is None
-        for column in range(1, 9)
-    )
-    assert sheet.cell(row=10, column=7).value == "Ruch i polozenie"
-    assert sheet.cell(row=11, column=7).value == "Urzad"
-    workbook.close()
+    assert _read_row(database_path, 2) == (0, *survivor_row[1:])
+    assert all(value is None for value in _read_row(database_path, 3))
+    assert _read_row(database_path, 10)[6] == "Ruch i polozenie"
+    assert _read_row(database_path, 11)[6] == "Urzad"
 
     uploaded = add_painting(_image_bytes(), _details())
 
     assert uploaded.painting_id == "1"
-    workbook = load_workbook(workbook_path, data_only=True)
-    assert workbook.active.cell(row=3, column=1).value == 1
-    workbook.close()
+    assert _read_row(database_path, 3)[0] == 1
 
 
 def test_delete_quarantines_duplicate_survivor_image_and_reindexes_canonical(
     upload_paths,
     tmp_path,
 ):
-    workbook_path, images_path = upload_paths
-    workbook = load_workbook(workbook_path)
-    sheet = workbook.active
+    database_path, images_path = upload_paths
     survivor_row = (
         1,
         "Survivor title",
@@ -242,10 +267,7 @@ def test_delete_quarantines_duplicate_survivor_image_and_reindexes_canonical(
         "Survivor subcategory",
         "1500",
     )
-    for column, value in enumerate(survivor_row, start=1):
-        sheet.cell(row=3, column=column, value=value)
-    workbook.save(workbook_path)
-    workbook.close()
+    _set_row(database_path, 3, survivor_row)
     smaller_variant = b"smaller image variant"
     canonical_variant = b"canonical image variant with more bytes"
     (images_path / "1.jpg").write_bytes(smaller_variant)
@@ -263,12 +285,7 @@ def test_delete_quarantines_duplicate_survivor_image_and_reindexes_canonical(
     assert deleted.quarantined_duplicate_image_paths[0].read_bytes() == (
         smaller_variant
     )
-    workbook = load_workbook(workbook_path, data_only=True)
-    assert tuple(
-        workbook.active.cell(row=2, column=column).value
-        for column in range(1, 9)
-    ) == (0, *survivor_row[1:])
-    workbook.close()
+    assert _read_row(database_path, 2) == (0, *survivor_row[1:])
 
 
 def test_load_painting_images_selects_largest_duplicate(tmp_path, monkeypatch):
@@ -288,11 +305,8 @@ def test_load_painting_images_selects_largest_duplicate(tmp_path, monkeypatch):
 
 
 def test_delete_still_rejects_unidentified_inventory_rows(upload_paths):
-    workbook_path, _ = upload_paths
-    workbook = load_workbook(workbook_path)
-    workbook.active.cell(row=3, column=2, value="Unidentified inventory content")
-    workbook.save(workbook_path)
-    workbook.close()
+    database_path, _ = upload_paths
+    _set_row(database_path, 3, (None, "Unidentified inventory content"))
 
     with pytest.raises(
         ValueError,
@@ -305,7 +319,7 @@ def test_delete_does_not_change_inventory_if_archive_name_exists(
     upload_paths,
     tmp_path,
 ):
-    workbook_path, images_path = upload_paths
+    database_path, images_path = upload_paths
     info_directory = tmp_path / "paintings-bin" / "Info"
     info_directory.mkdir(parents=True)
     archive_path = info_directory / "Pocałunek Judasza_Giotto.txt"
@@ -317,20 +331,18 @@ def test_delete_does_not_change_inventory_if_archive_name_exists(
 
     assert (images_path / "0.jpg").read_bytes() == image_before
     assert archive_path.read_text(encoding="utf-8") == "existing backup"
-    workbook = load_workbook(workbook_path, data_only=True)
-    assert workbook.active.cell(row=2, column=2).value == "Pocałunek Judasza"
-    workbook.close()
+    assert _read_row(database_path, 2)[1] == "Pocałunek Judasza"
 
 
-def test_delete_rolls_back_files_if_workbook_commit_fails(
+def test_delete_rolls_back_files_if_csv_sync_fails(
     upload_paths,
     tmp_path,
     monkeypatch,
 ):
-    workbook_path, images_path = upload_paths
-    workbook = load_workbook(workbook_path)
-    sheet = workbook.active
-    for column, value in enumerate(
+    database_path, images_path = upload_paths
+    _set_row(
+        database_path,
+        3,
         (
             1,
             "Survivor title",
@@ -341,11 +353,7 @@ def test_delete_rolls_back_files_if_workbook_commit_fails(
             "Survivor subcategory",
             "1500",
         ),
-        start=1,
-    ):
-        sheet.cell(row=3, column=column, value=value)
-    workbook.save(workbook_path)
-    workbook.close()
+    )
     Image.new("RGB", (2, 2), color="blue").save(images_path / "1.jpg")
     duplicate_image_bytes = b"duplicate image variant" * 10
     (images_path / "1.jpeg").write_bytes(duplicate_image_bytes)
@@ -357,17 +365,17 @@ def test_delete_rolls_back_files_if_workbook_commit_fails(
 
     original_replace = upload.os.replace
 
-    def fail_workbook_commit(source, target):
+    def fail_csv_sync(source, target):
         if (
-            Path(target) == workbook_path
-            and Path(source).name.startswith("paintings-workbook-delete-")
+            Path(target) == upload.CSV_PATH
+            and Path(source).name.startswith("paintings-world-")
         ):
-            raise OSError("workbook commit failed")
+            raise OSError("CSV sync failed")
         original_replace(source, target)
 
-    monkeypatch.setattr(upload.os, "replace", fail_workbook_commit)
+    monkeypatch.setattr(upload.os, "replace", fail_csv_sync)
 
-    with pytest.raises(OSError, match="workbook commit failed"):
+    with pytest.raises(OSError, match="CSV sync failed"):
         delete_painting("0", bin_directory=tmp_path / "paintings-bin")
 
     assert {
@@ -379,10 +387,8 @@ def test_delete_rolls_back_files_if_workbook_commit_fails(
     assert not list((images_path / "_duplicates").glob("*"))
     assert not list((tmp_path / "paintings-bin" / "Info").glob("*.txt"))
     assert not list((tmp_path / "paintings-bin" / "Pictures").glob("*"))
-    workbook = load_workbook(workbook_path, data_only=True)
-    assert workbook.active.cell(row=2, column=2).value == "Pocałunek Judasza"
-    assert workbook.active.cell(row=3, column=2).value == "Survivor title"
-    workbook.close()
+    assert _read_row(database_path, 2)[1] == "Pocałunek Judasza"
+    assert _read_row(database_path, 3)[1] == "Survivor title"
 
 
 def test_exact_duplicate_title_is_blocked(upload_paths):
@@ -394,7 +400,7 @@ def test_exact_duplicate_title_is_blocked(upload_paths):
 
 
 def test_similar_title_requires_confirmation_then_saves(upload_paths):
-    workbook_path, images_path = upload_paths
+    database_path, images_path = upload_paths
     details = _details(
         polish_title="Nowy obraz",
         english_title="Kiss of Judass",
@@ -407,21 +413,17 @@ def test_similar_title_requires_confirmation_then_saves(upload_paths):
 
     assert result.painting_id == "1"
     assert (images_path / "1.png").is_file()
-    workbook = load_workbook(workbook_path, data_only=True)
-    assert workbook.active.cell(row=3, column=3).value == "Kiss of Judass"
-    workbook.close()
+    assert _read_row(database_path, 3)[2] == "Kiss of Judass"
 
 
 def test_invalid_image_is_rejected_without_writing(upload_paths):
-    workbook_path, images_path = upload_paths
+    database_path, images_path = upload_paths
 
     with pytest.raises(ValueError, match="valid supported image"):
         add_painting(b"not an image", _details())
 
     assert not (images_path / "1.png").exists()
-    workbook = load_workbook(workbook_path, data_only=True)
-    assert workbook.active.max_row == 2
-    workbook.close()
+    assert data.read_painting_inventory(database_path)[2] == 2
 
 
 def test_fixed_upload_prompt_inserts_the_supplied_painting_title():

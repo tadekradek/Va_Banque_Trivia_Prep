@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-import csv
 import hashlib
 import os
 import sqlite3
 import tempfile
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from functools import lru_cache
@@ -13,16 +12,14 @@ from pathlib import Path
 from typing import Generator
 from urllib.parse import urlsplit
 
-import openpyxl
-
-from shared.config import PROJECT_DIR
+from shared.config import DATABASE_DIR, DATA_DIR
 
 
-WORKBOOK_PATH = PROJECT_DIR.parent / "elements_database.xlsx"
-DATABASE_PATH = PROJECT_DIR / ".data" / "chemical_elements.sqlite3"
-WIKIPEDIA_LINKS_PATH = Path(__file__).with_name("118_elements_wikipedia.csv")
-CHEMICAL_INVENTORY_PATH = Path(__file__).with_name(
-    "pierwiastki_chemiczne_118.csv"
+WORKBOOK_PATH = DATA_DIR / "elements_database.xlsx"
+DATABASE_PATH = DATABASE_DIR / "elements_database.sqlite3"
+WIKIPEDIA_LINKS_DATABASE_PATH = DATABASE_DIR / "118_elements_wikipedia.sqlite3"
+CHEMICAL_INVENTORY_DATABASE_PATH = (
+    DATABASE_DIR / "pierwiastki_chemiczne_118.sqlite3"
 )
 _SCHEMA_VERSION = 2
 _CHEMICAL_INVENTORY_ID_COLUMNS = (
@@ -159,6 +156,8 @@ def _column_type(values: tuple[object, ...]) -> str:
 
 
 def _read_workbook(source_path: Path) -> dict[str, tuple[tuple[str, ...], list[tuple[object, ...]]]]:
+    import openpyxl
+
     workbook = openpyxl.load_workbook(source_path, data_only=True, read_only=True)
     try:
         sheets: dict[str, tuple[tuple[str, ...], list[tuple[object, ...]]]] = {}
@@ -369,7 +368,7 @@ def _connect(
     if not database_path.is_file():
         raise FileNotFoundError(
             f"Chemical-elements database not found: {database_path}. "
-            "Call ensure_database() first."
+            "Run `python import_datasets.py` from Va_Banque_Project first."
         )
     connection = sqlite3.connect(database_path)
     connection.row_factory = sqlite3.Row
@@ -402,14 +401,19 @@ def _load_chemical_inventory_properties() -> dict[
     int, tuple[tuple[str, str], ...]
 ]:
     properties_by_atomic_number = {}
-    with CHEMICAL_INVENTORY_PATH.open(
-        encoding="utf-8-sig",
-        newline="",
-    ) as csv_file:
-        reader = csv.DictReader(csv_file)
-        if reader.fieldnames is None:
-            raise ValueError("Chemical inventory CSV must have a header row.")
-        headers = tuple(header.strip() for header in reader.fieldnames)
+    if not CHEMICAL_INVENTORY_DATABASE_PATH.is_file():
+        raise FileNotFoundError(
+            "Chemical inventory database not found: "
+            f"{CHEMICAL_INVENTORY_DATABASE_PATH}. "
+            "Run `python import_datasets.py` from Va_Banque_Project first."
+        )
+    with closing(sqlite3.connect(CHEMICAL_INVENTORY_DATABASE_PATH)) as connection:
+        headers = tuple(
+            row[1]
+            for row in connection.execute(
+                'PRAGMA table_info("records")'
+            ).fetchall()
+        )
         if (
             len(headers) < 4
             or headers[:3] != _CHEMICAL_INVENTORY_ID_COLUMNS
@@ -421,15 +425,13 @@ def _load_chemical_inventory_properties() -> dict[
                 f"{', '.join(_CHEMICAL_INVENTORY_ID_COLUMNS)} and contain "
                 "unique property columns from column D onward."
             )
-        reader.fieldnames = list(headers)
         property_columns = headers[3:]
 
-        for row_number, row in enumerate(reader, start=2):
-            if None in row:
-                raise ValueError(
-                    f"Chemical inventory CSV row {row_number} has more values "
-                    "than its header."
-                )
+        for row_number, values in enumerate(
+            connection.execute('SELECT * FROM "records"'),
+            start=2,
+        ):
+            row = dict(zip(headers, values))
             try:
                 atomic_number = int(row.get("Liczba atomowa") or "")
             except ValueError as error:
@@ -486,25 +488,30 @@ def get_element_inventory_properties(
 @lru_cache(maxsize=1)
 def _load_element_wikipedia_urls() -> dict[int, str]:
     wikipedia_urls = {}
-    with WIKIPEDIA_LINKS_PATH.open(
-        encoding="utf-8-sig",
-        newline="",
-    ) as csv_file:
-        reader = csv.DictReader(csv_file)
-        if reader.fieldnames is None or not set(_WIKIPEDIA_COLUMNS).issubset(
-            reader.fieldnames
-        ):
+    if not WIKIPEDIA_LINKS_DATABASE_PATH.is_file():
+        raise FileNotFoundError(
+            "Element Wikipedia database not found: "
+            f"{WIKIPEDIA_LINKS_DATABASE_PATH}. "
+            "Run `python import_datasets.py` from Va_Banque_Project first."
+        )
+    with closing(sqlite3.connect(WIKIPEDIA_LINKS_DATABASE_PATH)) as connection:
+        headers = tuple(
+            row[1]
+            for row in connection.execute(
+                'PRAGMA table_info("records")'
+            ).fetchall()
+        )
+        if not set(_WIKIPEDIA_COLUMNS).issubset(headers):
             raise ValueError(
-                f"Wikipedia links CSV must contain the columns "
+                f"Wikipedia links database must contain the columns "
                 f"{', '.join(_WIKIPEDIA_COLUMNS)}."
             )
 
-        for row_number, row in enumerate(reader, start=2):
-            if None in row:
-                raise ValueError(
-                    f"Wikipedia links CSV row {row_number} has more values "
-                    "than its header."
-                )
+        for row_number, values in enumerate(
+            connection.execute('SELECT * FROM "records"'),
+            start=2,
+        ):
+            row = dict(zip(headers, values))
             try:
                 atomic_number = int(row.get("Atomic Number") or "")
             except ValueError as error:

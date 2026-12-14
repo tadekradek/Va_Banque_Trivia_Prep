@@ -1,10 +1,10 @@
-import csv
+import sqlite3
 from pathlib import Path
 
 from streamlit.testing.v1 import AppTest
 
 from features.chemical_elements.data import (
-    CHEMICAL_INVENTORY_PATH,
+    CHEMICAL_INVENTORY_DATABASE_PATH,
     WORKBOOK_PATH,
     ensure_database,
     get_connected_elements,
@@ -57,13 +57,15 @@ def test_chemical_inventory_adds_all_properties_from_column_d():
         int(element["Z"]): element
         for element in get_elements()
     }
-    with CHEMICAL_INVENTORY_PATH.open(
-        encoding="utf-8-sig",
-        newline="",
-    ) as csv_file:
-        reader = csv.DictReader(csv_file)
-        property_columns = tuple(reader.fieldnames[3:])
-        rows = tuple(reader)
+    with sqlite3.connect(CHEMICAL_INVENTORY_DATABASE_PATH) as connection:
+        headers = tuple(
+            row[1] for row in connection.execute('PRAGMA table_info("records")')
+        )
+        property_columns = headers[3:]
+        rows = tuple(
+            dict(zip(headers, values))
+            for values in connection.execute('SELECT * FROM "records"')
+        )
 
     assert len(rows) == 118
     for row in rows:

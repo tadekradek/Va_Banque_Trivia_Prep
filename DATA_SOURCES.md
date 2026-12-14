@@ -3,7 +3,12 @@
 | Layer | Source | Data / coverage | Licence / caveat | Official source |
 |---|---|---|---|---|
 | Countries | Natural Earth 1:10m Admin 0 | 258 country/map-area features; default de facto worldview | Public domain; includes more than sovereign countries and has disputed-boundary choices | https://www.naturalearthdata.com/downloads/10m-cultural-vectors/ |
-| Europe quiz outlines | User-provided repository-root `world_coor.csv` | Simplified WKT outlines override 45 of the 51 Europe quiz countries; the remaining six use the Countries layer | Provenance and licence are not recorded in the supplied file; the app labels them as unspecified | Not recorded |
+| Europe quiz outlines | User-provided `data/world_coor.csv` | Simplified WKT outlines override 45 of the 51 Europe quiz countries; the remaining six use the Countries layer | Provenance and licence are not recorded in the supplied file; the app labels them as unspecified | Not recorded |
+
+These source files are kept outside the app folder in the git-ignored
+repository-root `data/` directory. The Streamlit app reads imported SQLite
+databases under `data/databases/`; `Va_Banque_Project/import_datasets.py`
+performs the explicit import.
 | First-level administrative units | Natural Earth 1:10m Admin 1 | More than 4,500 states, provinces and first-order divisions | Public domain; some microstates / territories have no ADM1 feature; not all subnational coverage is equally complete | https://www.naturalearthdata.com/downloads/10m-cultural-vectors/ |
 | Cities | GeoNames `cities15000` | Populated places over 15,000 people plus capitals / administrative seats; at most 15 retained per country | CC BY 4.0; attribution required; population data are not perfectly comparable across national statistical systems | https://www.geonames.org/export/ |
 | City fallback / labels | Natural Earth populated places | Admin-0 capitals and major cities/towns; used as a fallback where GeoNames is missing a capital/country city pool | Public domain; selection is cartographic, not a complete census ranking | https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/ |

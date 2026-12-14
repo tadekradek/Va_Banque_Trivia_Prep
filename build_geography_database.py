@@ -532,7 +532,11 @@ def add_physical_point_rows(gdf: gpd.GeoDataFrame, layer_name: str, feature_type
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build one unified WKT-based world geography CSV.")
-    parser.add_argument("--out", default="geography_database.csv", help="Output CSV path")
+    parser.add_argument(
+        "--out",
+        default=str(Path("data") / "geography_database.csv"),
+        help="Output CSV path",
+    )
     parser.add_argument("--cache", default=".geography_cache", help="Download/extraction cache directory")
     parser.add_argument("--max-cities", type=int, default=15, help="Maximum city records per country (default: 15)")
     parser.add_argument("--skip-physical-regions", action="store_true", help="Skip named physical region polygons and label points")

@@ -1,22 +1,25 @@
-import posixpath
-import re
-import zipfile
+from __future__ import annotations
+
+import csv
+import json
+import os
+import sqlite3
+import tempfile
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import date, datetime, time
 from functools import lru_cache
 from pathlib import Path
-from xml.etree import ElementTree
+from typing import Generator
+
+from shared.config import DATABASE_DIR, DATA_DIR
 
 
-WORKBOOK_PATH = Path(__file__).resolve().parents[3] / "paintings_world_final.xlsx"
+WORKBOOK_PATH = DATA_DIR / "paintings_world_final.xlsx"
+DATABASE_PATH = DATABASE_DIR / "paintings_world_final.sqlite3"
+CSV_PATH = DATA_DIR / "paintings_world_final.csv"
 IMAGES_DIRECTORY = Path(r"G:\Paintings_World")
 
-_MAIN_NAMESPACE = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
-_DOCUMENT_RELATIONSHIPS = (
-    "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-)
-_PACKAGE_RELATIONSHIPS = (
-    "http://schemas.openxmlformats.org/package/2006/relationships"
-)
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
 
@@ -30,146 +33,337 @@ class Painting:
     details: tuple[tuple[str, str], ...]
 
 
-def _column_index(cell_reference: str) -> int:
-    letters = re.match(r"[A-Z]+", cell_reference)
-    if letters is None:
-        raise ValueError(f"Invalid spreadsheet cell reference: {cell_reference!r}")
-
-    column = 0
-    for letter in letters.group():
-        column = column * 26 + ord(letter) - ord("A") + 1
-    return column - 1
+def _json_value(value: object) -> object:
+    if isinstance(value, (date, datetime, time)):
+        return value.isoformat()
+    return value
 
 
-def _read_cell_value(
-    cell: ElementTree.Element,
-    shared_strings: list[str],
-) -> str:
-    cell_type = cell.get("t")
-    if cell_type == "inlineStr":
-        return "".join(
-            text.text or ""
-            for text in cell.iter(f"{{{_MAIN_NAMESPACE}}}t")
+def _inventory_from_workbook(workbook_path: Path) -> tuple[
+    tuple[object, ...], dict[int, tuple[object, ...]], int
+]:
+    from openpyxl import load_workbook
+
+    if not workbook_path.is_file():
+        raise FileNotFoundError(f"Paintings workbook not found: {workbook_path}")
+    workbook = load_workbook(workbook_path, data_only=True, read_only=True)
+    try:
+        if not workbook.worksheets:
+            raise ValueError("The paintings workbook does not contain a worksheet.")
+        sheet = workbook.worksheets[0]
+        header = next(sheet.iter_rows(min_row=1, max_row=1, values_only=True), None)
+        if header is None or len(header) < 4:
+            raise ValueError("The paintings workbook has an invalid header row.")
+        rows: dict[int, tuple[object, ...]] = {}
+        max_row = sheet.max_row
+        for row_number, values in enumerate(
+            sheet.iter_rows(min_row=2, values_only=True),
+            start=2,
+        ):
+            row = tuple(_json_value(value) for value in values)
+            if any(value is not None for value in row):
+                rows[row_number] = row
+        return tuple(header), rows, max_row
+    finally:
+        workbook.close()
+
+
+@contextmanager
+def _connect(database_path: Path) -> Generator[sqlite3.Connection, None, None]:
+    if not database_path.is_file():
+        raise FileNotFoundError(
+            f"Paintings database not found: {database_path}. "
+            "Run `python import_datasets.py` from Va_Banque_Project first."
+        )
+    connection = sqlite3.connect(database_path)
+    connection.row_factory = sqlite3.Row
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def read_painting_inventory(
+    database_path: Path = DATABASE_PATH,
+) -> tuple[tuple[object, ...], dict[int, tuple[object, ...]], int]:
+    with _connect(database_path) as connection:
+        metadata = dict(
+            connection.execute(
+                "SELECT key, value FROM dataset_metadata"
+            ).fetchall()
+        )
+        headers = tuple(json.loads(metadata["headers"]))
+        max_row = int(metadata["max_row"])
+        rows = {
+            int(row_number): tuple(json.loads(values_json))
+            for row_number, values_json in connection.execute(
+                "SELECT row_number, values_json FROM painting_rows "
+                "ORDER BY row_number"
+            )
+        }
+    return headers, rows, max_row
+
+
+def _write_csv_temp(
+    headers: tuple[object, ...],
+    rows: dict[int, tuple[object, ...]],
+    max_row: int,
+    directory: Path,
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8-sig",
+        newline="",
+        dir=directory,
+        prefix="paintings-world-",
+        suffix=".csv.tmp",
+        delete=False,
+    ) as temporary_file:
+        temporary_path = Path(temporary_file.name)
+        writer = csv.writer(temporary_file, lineterminator="\n")
+        writer.writerow(headers)
+        for row_number in range(2, max_row + 1):
+            values = rows.get(row_number, ())
+            writer.writerow(
+                tuple(values[: len(headers)])
+                + (None,) * max(0, len(headers) - len(values))
+            )
+    return temporary_path
+
+
+def save_painting_inventory(
+    rows: dict[int, tuple[object, ...]],
+    max_row: int,
+    *,
+    database_path: Path = DATABASE_PATH,
+    csv_path: Path = CSV_PATH,
+) -> None:
+    headers, _, _ = read_painting_inventory(database_path)
+    if max_row < 1:
+        raise ValueError("Paintings inventory row count must be positive.")
+    normalized_rows: dict[int, tuple[object, ...]] = {}
+    for row_number, values in rows.items():
+        if row_number < 2 or row_number > max_row:
+            raise ValueError(f"Invalid paintings inventory row: {row_number}.")
+        if len(values) > len(headers):
+            raise ValueError(
+                f"Painting row {row_number} has more values than its header."
+            )
+        normalized_rows[row_number] = tuple(
+            _json_value(value) for value in values
         )
 
-    value = cell.find(f"{{{_MAIN_NAMESPACE}}}v")
-    if value is None or value.text is None:
-        return ""
-    if cell_type == "s":
+    temporary_csv = _write_csv_temp(headers, normalized_rows, max_row, csv_path.parent)
+    previous_csv = csv_path.read_bytes() if csv_path.is_file() else None
+    csv_replaced = False
+    try:
+        with _connect(database_path) as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute("DELETE FROM painting_rows")
+            connection.executemany(
+                "INSERT INTO painting_rows (row_number, values_json) VALUES (?, ?)",
+                (
+                    (
+                        row_number,
+                        json.dumps(values, ensure_ascii=False),
+                    )
+                    for row_number, values in sorted(normalized_rows.items())
+                ),
+            )
+            connection.execute(
+                "UPDATE dataset_metadata SET value = ? WHERE key = 'max_row'",
+                (str(max_row),),
+            )
+            os.replace(temporary_csv, csv_path)
+            csv_replaced = True
+            connection.commit()
+    except Exception:
+        if csv_replaced:
+            if previous_csv is None:
+                csv_path.unlink(missing_ok=True)
+            else:
+                csv_path.write_bytes(previous_csv)
+        raise
+    finally:
+        if temporary_csv.exists():
+            temporary_csv.unlink()
+    load_paintings.cache_clear()
+
+
+def import_paintings_workbook(
+    workbook_path: Path = WORKBOOK_PATH,
+    database_path: Path = DATABASE_PATH,
+    csv_path: Path = CSV_PATH,
+) -> None:
+    headers, rows, max_row = _inventory_from_workbook(Path(workbook_path))
+    _create_paintings_database(
+        headers,
+        rows,
+        max_row,
+        Path(workbook_path).name,
+        Path(database_path),
+    )
+    save_painting_inventory(
+        rows,
+        max_row,
+        database_path=Path(database_path),
+        csv_path=Path(csv_path),
+    )
+
+
+def import_paintings_csv(
+    source_path: Path,
+    database_path: Path = DATABASE_PATH,
+    csv_path: Path = CSV_PATH,
+) -> None:
+    source_path = Path(source_path)
+    if not source_path.is_file():
+        raise FileNotFoundError(f"Paintings CSV not found: {source_path}")
+    with source_path.open(encoding="utf-8-sig", newline="") as csv_file:
+        reader = csv.reader(csv_file)
+        headers = tuple(next(reader, ()))
+        if len(headers) < 4:
+            raise ValueError("The paintings CSV has an invalid header row.")
+        rows: dict[int, tuple[object, ...]] = {}
+        max_row = 1
+        for row_number, values in enumerate(reader, start=2):
+            max_row = row_number
+            row_values = [value if value != "" else None for value in values]
+            if row_values:
+                numeric_id = _numeric_id(row_values[0])
+                if numeric_id is not None:
+                    row_values[0] = numeric_id
+            row = tuple(row_values)
+            if len(row) > len(headers):
+                raise ValueError(
+                    f"Paintings CSV row {row_number} has more values than its header."
+                )
+            if any(value is not None for value in row):
+                rows[row_number] = row
+    _create_paintings_database(
+        headers,
+        rows,
+        max_row,
+        source_path.name,
+        Path(database_path),
+    )
+    save_painting_inventory(
+        rows,
+        max_row,
+        database_path=Path(database_path),
+        csv_path=Path(csv_path),
+    )
+
+
+def _create_paintings_database(
+    headers: tuple[object, ...],
+    rows: dict[int, tuple[object, ...]],
+    max_row: int,
+    source_filename: str,
+    database_path: Path,
+) -> None:
+    database_path = Path(database_path)
+    database_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=database_path.parent,
+            prefix=f"{database_path.stem}-",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary_file:
+            temporary_path = Path(temporary_file.name)
+        connection = sqlite3.connect(temporary_path)
         try:
-            return shared_strings[int(value.text)]
-        except (IndexError, ValueError) as error:
-            raise ValueError("The workbook contains an invalid shared string index.") from error
-    return value.text
+            with connection:
+                connection.executescript(
+                    "CREATE TABLE dataset_metadata "
+                    "(key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+                    "CREATE TABLE painting_rows "
+                    "(row_number INTEGER PRIMARY KEY, values_json TEXT NOT NULL);"
+                )
+                connection.executemany(
+                    "INSERT INTO dataset_metadata VALUES (?, ?)",
+                    (
+                        ("headers", json.dumps(headers, ensure_ascii=False)),
+                        ("max_row", str(max_row)),
+                        ("source_filename", source_filename),
+                    ),
+                )
+                connection.executemany(
+                    "INSERT INTO painting_rows VALUES (?, ?)",
+                    (
+                        (
+                            row_number,
+                            json.dumps(values, ensure_ascii=False),
+                        )
+                        for row_number, values in sorted(rows.items())
+                    ),
+                )
+        finally:
+            connection.close()
+        os.replace(temporary_path, database_path)
+        temporary_path = None
+    finally:
+        if temporary_path is not None and temporary_path.exists():
+            temporary_path.unlink()
 
 
-def _worksheet_path(archive: zipfile.ZipFile) -> str:
-    workbook = ElementTree.fromstring(archive.read("xl/workbook.xml"))
-    relationships = ElementTree.fromstring(
-        archive.read("xl/_rels/workbook.xml.rels")
-    )
-    targets = {
-        relationship.get("Id"): relationship.get("Target")
-        for relationship in relationships.findall(
-            f"{{{_PACKAGE_RELATIONSHIPS}}}Relationship"
-        )
-    }
-    sheet = workbook.find(
-        f"{{{_MAIN_NAMESPACE}}}sheets/{{{_MAIN_NAMESPACE}}}sheet"
-    )
-    if sheet is None:
-        raise ValueError("The paintings workbook does not contain a worksheet.")
-
-    relationship_id = sheet.get(f"{{{_DOCUMENT_RELATIONSHIPS}}}id")
-    target = targets.get(relationship_id)
-    if not target:
-        raise ValueError("Could not locate the first worksheet in the workbook.")
-    if target.startswith("/"):
-        return target.lstrip("/")
-    return posixpath.normpath(posixpath.join("xl", target))
+def _numeric_id(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str) and value.strip().isdigit():
+        return int(value.strip())
+    return None
 
 
 @lru_cache(maxsize=1)
 def load_paintings() -> tuple[Painting, ...]:
-    try:
-        with zipfile.ZipFile(WORKBOOK_PATH) as archive:
-            shared_strings: list[str] = []
-            if "xl/sharedStrings.xml" in archive.namelist():
-                shared_string_root = ElementTree.fromstring(
-                    archive.read("xl/sharedStrings.xml")
-                )
-                shared_strings = [
-                    "".join(
-                        text.text or ""
-                        for text in item.iter(f"{{{_MAIN_NAMESPACE}}}t")
-                    )
-                    for item in shared_string_root.findall(
-                        f"{{{_MAIN_NAMESPACE}}}si"
-                    )
-                ]
-
-            worksheet = ElementTree.fromstring(
-                archive.read(_worksheet_path(archive))
-            )
-    except FileNotFoundError as error:
-        raise ValueError(f"Paintings workbook not found: {WORKBOOK_PATH}") from error
-    except zipfile.BadZipFile as error:
-        raise ValueError(f"Paintings workbook is not a valid .xlsx file: {WORKBOOK_PATH}") from error
-
-    rows = worksheet.findall(
-        f".//{{{_MAIN_NAMESPACE}}}sheetData/{{{_MAIN_NAMESPACE}}}row"
-    )
-    if len(rows) < 2:
-        raise ValueError("The paintings workbook does not contain any painting rows.")
-
-    headers: dict[int, str] = {}
-    for cell in rows[0].findall(f"{{{_MAIN_NAMESPACE}}}c"):
-        headers[_column_index(cell.get("r", ""))] = _read_cell_value(
-            cell, shared_strings
-        ).strip()
-
+    headers, rows, _ = read_painting_inventory()
     paintings: list[Painting] = []
     seen_ids: set[str] = set()
-    for row in rows[1:]:
-        row_values = {
-            _column_index(cell.get("r", "")): _read_cell_value(
-                cell, shared_strings
-            ).strip()
-            for cell in row.findall(f"{{{_MAIN_NAMESPACE}}}c")
-        }
-        painting_id = row_values.get(0, "")
-        if not painting_id:
+    for values in rows.values():
+        painting_id = _numeric_id(values[0] if values else None)
+        if painting_id is None:
             continue
-        if painting_id in seen_ids:
-            raise ValueError(f"Duplicate painting ID in workbook: {painting_id}")
-        seen_ids.add(painting_id)
+        painting_id_text = str(painting_id)
+        if painting_id_text in seen_ids:
+            raise ValueError(f"Duplicate painting ID in database: {painting_id_text}")
+        seen_ids.add(painting_id_text)
 
-        polish_title = row_values.get(1, "")
-        english_title = row_values.get(2, "")
-        artist = row_values.get(3, "")
+        def cell(index: int) -> str:
+            return str(values[index] or "").strip() if index < len(values) else ""
+
+        polish_title = cell(1)
+        english_title = cell(2)
+        artist = cell(3)
         if not polish_title or not english_title or not artist:
             raise ValueError(
-                f"Painting {painting_id} must have Polish and English titles and an artist."
+                f"Painting {painting_id_text} must have Polish and English titles "
+                "and an artist."
             )
-
-        details: list[tuple[str, str]] = []
-        for column, value in sorted(row_values.items()):
-            if column in (0, 1, 2, 3, 4) or not value:
-                continue
-            details.append((headers.get(column) or f"Column {column + 1}", value))
+        details = tuple(
+            (str(headers[index] or f"Column {index + 1}"), cell(index))
+            for index in range(5, min(len(headers), len(values)))
+            if cell(index)
+        )
         paintings.append(
             Painting(
-                painting_id=painting_id,
+                painting_id=painting_id_text,
                 polish_title=polish_title,
                 english_title=english_title,
                 artist=artist,
-                category=row_values.get(5, ""),
-                details=tuple(details),
+                category=cell(5),
+                details=details,
             )
         )
-
     if not paintings:
-        raise ValueError("No complete painting records were found in the workbook.")
+        raise ValueError("No complete painting records were found in the database.")
     return tuple(paintings)
 
 
@@ -187,7 +381,9 @@ def load_painting_images() -> dict[str, Path]:
     }
 
 
-def preferred_painting_image_path(image_paths: tuple[Path, ...] | list[Path]) -> Path:
+def preferred_painting_image_path(
+    image_paths: tuple[Path, ...] | list[Path],
+) -> Path:
     """Choose the largest file as canonical when an ID has duplicate images."""
     if not image_paths:
         raise ValueError("At least one painting image path is required.")

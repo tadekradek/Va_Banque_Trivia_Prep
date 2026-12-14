@@ -489,7 +489,6 @@ def _render_sidebar(
 def render() -> None:
     """Render the Identify the element tab."""
     try:
-        data.ensure_database()
         elements = tuple(data.get_elements())
         history = quiz_history.load_quiz_history(_HISTORY_PATH)
         if not st.session_state.get(_SESSION_INITIALIZED_KEY):

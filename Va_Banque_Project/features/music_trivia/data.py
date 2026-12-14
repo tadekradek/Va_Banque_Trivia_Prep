@@ -1,14 +1,15 @@
-import csv
 import re
+import sqlite3
 import unicodedata
+from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from shared.config import PROJECT_DIR
+from shared.config import DATABASE_DIR
 
 
-CSV_PATH = PROJECT_DIR.parent / "music_trivia_world.csv"
+DATABASE_PATH = DATABASE_DIR / "music_trivia_world.sqlite3"
 _ARTIST_SEPARATOR = re.compile(
     r"\s*(?:,|&|\band\b|\bfeat(?:uring)?\.?|\bft\.?)\s*",
     re.IGNORECASE,
@@ -24,33 +25,34 @@ class Song:
 
 
 @lru_cache(maxsize=1)
-def load_songs(path: Path = CSV_PATH) -> tuple[Song, ...]:
+def load_songs(database_path: Path = DATABASE_PATH) -> tuple[Song, ...]:
+    if not database_path.is_file():
+        raise ValueError(f"Music trivia database not found: {database_path}")
     try:
-        with path.open(encoding="utf-8-sig", newline="") as csv_file:
-            reader = csv.DictReader(csv_file)
+        with closing(sqlite3.connect(database_path)) as connection:
+            connection.row_factory = sqlite3.Row
+            reader = connection.execute('SELECT * FROM "records"')
             headers = {
-                header.strip().casefold()
-                for header in (reader.fieldnames or [])
-                if header is not None
+                str(header).strip().casefold()
+                for header in (
+                    row[1]
+                    for row in connection.execute(
+                        'PRAGMA table_info("records")'
+                    )
+                )
             }
             if not {"position", "artist", "name", "year"} <= headers:
                 raise ValueError(
-                    "Music trivia CSV must contain position, artist, name, and "
-                    f"year columns: {path}"
+                    "Music trivia database must contain position, artist, name, "
+                    f"and year columns: {database_path}"
                 )
 
             songs: list[Song] = []
             seen_positions: set[int] = set()
             for row_number, row in enumerate(reader, start=2):
-                if None in row:
-                    raise ValueError(
-                        f"Music trivia CSV row {row_number} has more values "
-                        "than its header."
-                    )
                 normalized_row = {
-                    key.strip().casefold(): (value or "").strip()
-                    for key, value in row.items()
-                    if key is not None
+                    str(key).strip().casefold(): (value or "").strip()
+                    for key, value in dict(row).items()
                 }
                 if not any(normalized_row.values()):
                     continue
@@ -59,7 +61,7 @@ def load_songs(path: Path = CSV_PATH) -> tuple[Song, ...]:
                     year = int(normalized_row["year"])
                 except (KeyError, ValueError) as error:
                     raise ValueError(
-                        f"Music trivia CSV row {row_number} has an invalid "
+                        f"Music trivia database row {row_number} has an invalid "
                         "position or year."
                     ) from error
 
@@ -67,23 +69,23 @@ def load_songs(path: Path = CSV_PATH) -> tuple[Song, ...]:
                 title = normalized_row.get("name", "")
                 if not artist or not title:
                     raise ValueError(
-                        f"Music trivia CSV row {row_number} must include an "
+                        f"Music trivia database row {row_number} must include an "
                         "artist and song title."
                     )
                 if position in seen_positions:
                     raise ValueError(
-                        f"Music trivia CSV contains duplicate position "
+                        f"Music trivia database contains duplicate position "
                         f"{position}."
                     )
                 seen_positions.add(position)
                 songs.append(Song(position, artist, title, year))
-    except FileNotFoundError as error:
-        raise ValueError(f"Music trivia CSV not found: {path}") from error
-    except UnicodeDecodeError as error:
-        raise ValueError(f"Music trivia CSV is not valid UTF-8: {path}") from error
+    except sqlite3.Error as error:
+        raise ValueError(
+            f"Could not read the music trivia database: {database_path}"
+        ) from error
 
     if not songs:
-        raise ValueError(f"Music trivia CSV contains no songs: {path}")
+        raise ValueError(f"Music trivia database contains no songs: {database_path}")
     return tuple(songs)
 
 
