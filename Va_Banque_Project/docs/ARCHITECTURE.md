@@ -2,7 +2,8 @@
 
 - `app.py` loads the project `.env` (then the repository-root `.env` as a
   fallback), configures Streamlit, and registers native sidebar navigation.
-  `app_run.py` starts Streamlit with the project interpreter.
+  `app_run.py` starts FastAPI and Streamlit with the project interpreter and
+  stops both processes when the launcher exits.
 - `pages/` holds the navigation entry points. Paintings (World) calls its
   implementation under `features/paintings_world/`, and the Flexible GPT page
   under the Free Chat navigation group calls `features/free_chat/`.
@@ -34,6 +35,24 @@
   its quiz/chat UI in `ui.py`. A feature-owned browser component hosts the
   Spotify Web Playback SDK. OAuth tokens remain server-side except for the
   short-lived access token required by the browser player.
+- Vabanque Game uses Streamlit only for the host controller. Host commands go
+  through `api_client.py` to `api.py`; `game_service.py` applies game rules and
+  publishes versioned events. `repository.py` is the persistence boundary,
+  currently backed by SQLite and designed around a repository protocol. It
+  atomically commits each state transition, event, and command receipt. The
+  question and scoreboard pages are static HTML/CSS/JavaScript served by
+  FastAPI; each uses a WebSocket for initial state synchronization and
+  event-driven updates with reconnection and stale-event protection. The
+  scoreboard is display-only. The question page accepts only mapped buzzer-key
+  input during an open buzz window; the backend validates eligibility and
+  applies that restricted transition. The controller also listens for backend
+  events so server-owned timer and buzzer transitions update its controls
+  without Streamlit polling. `state.py` defines the centralized state model
+  and round-qualified question IDs; `commands.py` contains validated state
+  transitions. Existing three player slots are presented as teams, existing
+  buzzer timing is preserved, and later rounds reuse the placeholder board
+  with unique question IDs. A new launcher run resets game state, while a
+  temporary backend restart recovers it from SQLite.
 - `features/practice/` and `features/study_assistant/` contain the earlier
   implementations, retained for possible reuse but not reachable from navigation.
   The assistant's `context.py` selects messages independently of the API call.

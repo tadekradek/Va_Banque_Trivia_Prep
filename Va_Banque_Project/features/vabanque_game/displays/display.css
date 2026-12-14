@@ -1,0 +1,260 @@
+:root {
+  color-scheme: dark;
+  font-family: Arial, Helvetica, sans-serif;
+  background: #06102c;
+  color: #ffffff;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  width: 100%;
+  min-height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  min-height: 100vh;
+  background: #06102c;
+}
+
+main {
+  width: 100%;
+  min-height: 100vh;
+  padding: 1vh 1vw;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.welcome-screen,
+.finished-screen {
+  min-height: 96vh;
+  display: grid;
+  place-content: center;
+  text-align: center;
+}
+
+.welcome-screen h1,
+.finished-screen h1 {
+  margin: 0;
+  color: #ffd21a;
+  font-size: clamp(2.5rem, 8vw, 8rem);
+}
+
+.fullscreen-toggle {
+  position: fixed;
+  top: 0.75rem;
+  right: 0.75rem;
+  z-index: 10;
+  width: 2.75rem;
+  height: 2.75rem;
+  display: grid;
+  place-items: center;
+  padding: 0.55rem;
+  border: 1px solid #ffffff80;
+  border-radius: 0.35rem;
+  background: #06102caa;
+  color: #ffffff;
+  opacity: 0.35;
+  cursor: pointer;
+}
+
+.fullscreen-toggle:hover,
+.fullscreen-toggle:focus-visible {
+  opacity: 1;
+}
+
+.fullscreen-toggle svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: square;
+  stroke-width: 2;
+}
+
+.question-board {
+  height: 98vh;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-rows: repeat(6, minmax(0, 1fr));
+  gap: 0.35vh;
+}
+
+.board-cell {
+  min-width: 0;
+  display: grid;
+  place-content: center;
+  padding: 0.5rem;
+  border: 2px solid #07102e;
+  background: #123bba;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.board-category {
+  color: #ffffff;
+  font-size: clamp(0.7rem, 1.4vw, 1.4rem);
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.board-question {
+  color: #ffd21a;
+  font-size: clamp(1.5rem, 4vw, 4rem);
+  font-weight: 900;
+}
+
+.board-question.used {
+  color: transparent;
+}
+
+.selected-question {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5rem;
+  padding: 8vw;
+  border: 12px solid #07102e;
+  background: #123bba;
+  overflow: hidden;
+  transform-origin: top left;
+  text-align: center;
+}
+
+.selected-category {
+  color: #ffd21a;
+  font-size: clamp(1.5rem, 3vw, 3.5rem);
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.selected-label {
+  color: #ffffff;
+  font-size: clamp(1.5rem, 3vw, 3rem);
+}
+
+.question-copy,
+.answer-copy {
+  max-width: 90vw;
+  font-size: clamp(2rem, 6vw, 6rem);
+  font-weight: 800;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.answer-copy {
+  color: #ffd21a;
+}
+
+.question-feedback {
+  min-height: 1.5em;
+  font-size: clamp(1rem, 2vw, 1.75rem);
+}
+
+.scoreboard-screen {
+  height: 98vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.team-scores {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1vw;
+}
+
+.team-card {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 1fr 10px 1fr;
+  border: 10px solid #e8dfc7;
+  border-radius: 14px;
+  background: #123bba;
+  text-align: center;
+  box-shadow: 0 0 0 5px #17191f;
+}
+
+.team-score,
+.team-name {
+  display: grid;
+  place-content: center;
+  padding: 1rem;
+  overflow-wrap: anywhere;
+  font-weight: 800;
+}
+
+.team-score {
+  font-size: clamp(2.5rem, 9vw, 8rem);
+}
+
+.team-name {
+  font-size: clamp(1.5rem, 4vw, 4rem);
+}
+
+.team-divider {
+  background: #111111;
+  box-shadow: 0 3px 8px #000000a0;
+}
+
+body.question-fullscreen main,
+body.scoreboard-fullscreen main {
+  padding: 0;
+}
+
+body.question-fullscreen .question-board {
+  height: 100vh;
+}
+
+body.question-fullscreen .board-cell {
+  border-width: 3px;
+}
+
+body.scoreboard-fullscreen .scoreboard-screen {
+  min-height: 100vh;
+}
+
+body.scoreboard-fullscreen .team-card {
+  border-radius: 0;
+}
+
+html:fullscreen .fullscreen-toggle {
+  opacity: 0.15;
+}
+
+html:fullscreen body main {
+  padding: 0;
+}
+
+html:fullscreen body .question-board {
+  height: 100vh;
+}
+
+html:fullscreen body .scoreboard-screen {
+  height: 100vh;
+}
+
+html:fullscreen body .team-card {
+  border-radius: 0;
+}
+
+.connection-state {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+}
+

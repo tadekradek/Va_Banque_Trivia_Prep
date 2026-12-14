@@ -12,7 +12,12 @@ if sys.version_info[:2] != (3, 14):
 load_dotenv(PROJECT_DIR / ".env", override=True)
 load_dotenv(PROJECT_DIR.parent / ".env", override=True)
 
-st.set_page_config(page_title="Va Banque Trivia Prep", page_icon="🧠", layout="wide")
+st.set_page_config(
+    page_title="Va Banque Trivia Prep",
+    page_icon="🧠",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
 
 page = st.navigation(
     {
@@ -27,9 +32,13 @@ page = st.navigation(
             st.Page("pages/paintings_poland.py", title="Paintings (Poland)"),
             st.Page("pages/music_trivia.py", title="Music Trivia"),
             st.Page(
+                "pages/vabanque_game.py",
+                title="Vabanque Game",
+                default=True,
+            ),
+            st.Page(
                 "pages/chemical_elements_table.py",
                 title="Chemical Elements Table",
-                default=True,
             ),
             st.Page("pages/polish_kings.py", title="Polish Kings"),
             st.Page("pages/united_states_of_america.py", title="United States of America"),
@@ -56,6 +65,34 @@ st.markdown(
     [data-testid="stSidebar"] {
         width: 21.735rem !important;
         min-width: 21.735rem !important;
+    }
+    [data-testid="stSidebarCollapseButton"],
+    [data-testid="stSidebarCollapseButton"] button {
+        position: fixed !important;
+        top: 0 !important;
+        left: calc(21.735rem - 48px) !important;
+        right: auto !important;
+        inset-inline-start: calc(21.735rem - 48px) !important;
+        inset-inline-end: auto !important;
+        width: 48px !important;
+        height: 48px !important;
+        margin: 0 !important;
+        transform: none !important;
+        z-index: 9999 !important;
+    }
+    [data-testid="stSidebarCollapsedControl"],
+    [data-testid="stSidebarCollapsedControl"] button {
+        position: fixed !important;
+        top: 0 !important;
+        left: 0 !important;
+        right: auto !important;
+        inset-inline-start: 0 !important;
+        inset-inline-end: auto !important;
+        width: 48px !important;
+        height: 48px !important;
+        margin: 0 !important;
+        transform: none !important;
+        z-index: 9999 !important;
     }
     [data-testid="stSidebar"] .stButton button {
         width: 100%;

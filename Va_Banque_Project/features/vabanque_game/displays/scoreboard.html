@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Vabanque Scoreboard</title>
+    <link rel="stylesheet" href="/static/display.css">
+    <script defer src="/static/display.js"></script>
+  </head>
+  <body data-display="scoreboard">
+    <button
+      id="fullscreen-toggle"
+      class="fullscreen-toggle"
+      type="button"
+      aria-label="Enter fullscreen"
+      title="Enter fullscreen"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6"></path>
+      </svg>
+    </button>
+    <main>
+      <section id="welcome-screen" class="welcome-screen">
+        <h1>Vabanque Game</h1>
+      </section>
+      <section id="scoreboard-screen" class="scoreboard-screen hidden">
+        <div id="team-scores" class="team-scores"></div>
+      </section>
+    </main>
+    <span id="connection-state" class="connection-state" aria-live="polite"></span>
+  </body>
+</html>

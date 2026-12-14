@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Vabanque Question Display</title>
+    <link rel="stylesheet" href="/static/display.css">
+    <script defer src="/static/display.js"></script>
+  </head>
+  <body data-display="question">
+    <button
+      id="fullscreen-toggle"
+      class="fullscreen-toggle"
+      type="button"
+      aria-label="Enter fullscreen"
+      title="Enter fullscreen"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6"></path>
+      </svg>
+    </button>
+    <main>
+      <section id="welcome-screen" class="welcome-screen">
+        <h1>Vabanque Game</h1>
+      </section>
+      <section id="question-screen" class="question-screen hidden">
+        <div id="question-board" class="question-board"></div>
+        <article id="selected-question" class="selected-question hidden">
+          <div id="selected-category" class="selected-category"></div>
+          <div id="selected-label" class="selected-label"></div>
+          <div id="question-text" class="question-copy hidden"></div>
+          <div id="answer-text" class="answer-copy hidden"></div>
+          <div id="question-feedback" class="question-feedback"></div>
+        </article>
+      </section>
+      <section id="finished-screen" class="finished-screen hidden">
+        <h1>Final Scores</h1>
+        <div id="final-scores" class="final-scores"></div>
+      </section>
+    </main>
+    <span id="connection-state" class="connection-state" aria-live="polite"></span>
+  </body>
+</html>

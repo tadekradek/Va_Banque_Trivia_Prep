@@ -1,9 +1,8 @@
 # Va Banque Trivia Prep
 
 A Streamlit app for personal trivia preparation, adapted from the local
-`AI_Language_Platform` refactored branch. The Paintings (World) page is the
-default landing page and first active trivia feature; the other pages remain
-placeholders.
+`AI_Language_Platform` refactored branch. Vabanque Game is the default landing
+page; other trivia features are available through the sidebar.
 
 ## Setup and launch
 
@@ -15,10 +14,13 @@ py -3.14 -m venv .venv
 .\.venv\Scripts\python.exe app_run.py
 ```
 
-The launcher selects the project's `.venv` when available. Keep its command
-window open. If the project `.venv` is absent, it falls back to a
-repository-root `.venv` when available. Alternatively, run
-`.\.venv\Scripts\python.exe -m streamlit run app.py`.
+The launcher starts the FastAPI game backend and Streamlit controller together;
+keep its command window open. The passive question and scoreboard displays are
+served by FastAPI on port `8765`. For displays on another device, set
+`VABANQUE_DISPLAY_BASE_URL` in `.env` to the host's reachable address, such as
+`http://192.168.1.20:8765`. If the project `.venv` is absent, the launcher
+falls back to a repository-root `.venv` when available. Launching Streamlit
+directly does not start the Vabanque backend.
 
 Dataset source files and SQLite databases live in the repository-root `data/`
 directory, outside this project and ignored by Git. Each source file is imported
@@ -37,11 +39,13 @@ Painting uploads and deletions update
 the SQLite inventory and `../data/paintings_world_final.csv` together; that CSV
 is an easy-to-open export, not an app input. Numbered image files remain in
 `G:\Paintings_World`. Quiz history and other session-persistent app data remain
-in this project's ignored `.data` directory. The painting assistant uses the
-OpenAI Responses API. Set `OPENAI_API_KEY` in this project's `.env` or the
-repository-root `.env`; the repository-root value takes precedence. Never
-commit keys. The app has no authentication or multiuser access controls; use
-it locally.
+in this project's ignored `.data` directory. Vabanque state and its event log
+are stored in `../data/vabanque_game_state.sqlite3`; host commands require a
+per-run token, while the separate displays are read-only WebSocket clients.
+The painting assistant uses the OpenAI Responses API. Set `OPENAI_API_KEY` in
+this project's `.env` or the repository-root `.env`; the repository-root value
+takes precedence. Never commit keys. Other app pages have no authentication;
+use the app locally.
 Chatbot system instructions are stored in the project's `chatbot_instructions/`
 directory as individual UTF-8 `.txt` files, named by page, tab, and chat number.
 
