@@ -506,17 +506,38 @@ def render_controller_event_bridge(
     )
 
 
-def render_phase_timer(label: str, deadline: float) -> None:
+def render_phase_timer(label: str, deadline: float | None) -> None:
     components.html(
         f"""
-        <div style="font-family:sans-serif;font-size:1.1rem;color:#ffffff">
-          {escape(label)} <strong id="vabanque-countdown"></strong>
+        <div style="
+          box-sizing:border-box;
+          height:120px;
+          padding:12px;
+          border:2px solid #07102e;
+          background:#123bba;
+          color:#ffffff;
+          display:flex;
+          flex-direction:column;
+          justify-content:center;
+          gap:8px;
+          font-family:sans-serif;
+          font-size:1.1rem;
+          font-weight:900;
+        ">
+          <strong>{escape(label)}</strong>
+          <strong id="vabanque-countdown"></strong>
         </div>
         <script>
-        const deadline = {json.dumps(deadline)} * 1000;
+        const deadlineSeconds = {json.dumps(deadline)};
+        const deadline =
+          deadlineSeconds === null ? null : deadlineSeconds * 1000;
         const output = document.getElementById("vabanque-countdown");
         let timer = null;
         const update = () => {{
+          if (deadline === null) {{
+            output.textContent = "";
+            return;
+          }}
           const remaining = Math.max(0, deadline - Date.now()) / 1000;
           output.textContent = remaining.toFixed(1) + " seconds";
           if (remaining === 0 && timer !== null) {{
@@ -524,10 +545,10 @@ def render_phase_timer(label: str, deadline: float) -> None:
           }}
         }};
         update();
-        timer = window.setInterval(update, 100);
+        if (deadline !== null) timer = window.setInterval(update, 100);
         </script>
         """,
-        height=36,
+        height=120,
     )
 
 
@@ -663,18 +684,17 @@ def render_sound_player(
         const soundData = {json.dumps(sound_data_uri)};
         const soundAt = {json.dumps(sound_at)};
         const existing = pageWindow.__vabanqueGameSound;
+        const stopExistingSound = () => {{
+          if (!existing) return;
+          pageWindow.clearTimeout(existing.timeout);
+          existing.audio.pause();
+        }};
 
         if (!eventId || soundAt === null) {{
-          if (existing && !existing.played) {{
-            pageWindow.clearTimeout(existing.timeout);
-            existing.audio.pause();
-          }}
+          stopExistingSound();
           pageWindow.__vabanqueGameSound = null;
         }} else if (!existing || existing.eventId !== eventId) {{
-          if (existing && !existing.played) {{
-            pageWindow.clearTimeout(existing.timeout);
-            existing.audio.pause();
-          }}
+          stopExistingSound();
           const audio = new pageWindow.Audio(soundData);
           audio.preload = "auto";
           audio.loop = true;

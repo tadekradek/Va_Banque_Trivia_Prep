@@ -3,7 +3,6 @@ from __future__ import annotations
 from base64 import b64encode
 from html import escape
 from pathlib import Path
-import time
 
 import streamlit as st
 
@@ -12,7 +11,12 @@ from features.vabanque_game.api_client import (
     CommandRejected,
     GameAPIError,
 )
-from features.vabanque_game.state import GameState, PLAYERS, question_for_id
+from features.vabanque_game.state import (
+    GameState,
+    PLAYERS,
+    question_for_id,
+    questions_for_round,
+)
 
 
 _SOUND_PATH = (
@@ -39,12 +43,7 @@ def render() -> None:
     if game_state.status == "not_started":
         st.title("Vabanque Game")
 
-    confirmation = st.session_state.pop(
-        "vabanque_command_confirmation",
-        None,
-    )
-    if confirmation:
-        st.success(confirmation)
+    st.session_state.pop("vabanque_command_confirmation", None)
     command_feedback = st.session_state.pop(
         "vabanque_command_feedback",
         None,
@@ -69,8 +68,10 @@ def render() -> None:
 
 
 def _render_controller(game_state: GameState) -> None:
+    button_size = _controller_scale_value()
     if game_state.status == "not_started":
         _render_game_setup()
+        _render_controller_scale_control()
         return
 
     if game_state.status == "finished":
@@ -86,32 +87,22 @@ def _render_controller(game_state: GameState) -> None:
             st.rerun()
         _render_screen_links()
         _render_display_controls(game_state)
+        _render_controller_scale_control()
         return
 
-    board_size_key = "vabanque-board-button-size"
-    if board_size_key not in st.session_state:
-        st.session_state[board_size_key] = 60
-    board_width_key = "vabanque-board-width"
-    if board_width_key not in st.session_state:
-        st.session_state[board_width_key] = 100
-    board_height_key = "vabanque-board-height"
-    if board_height_key not in st.session_state:
-        st.session_state[board_height_key] = 100
-    button_size = st.session_state[board_size_key]
     components.render_question_board(
         game_state,
         _select_question,
         interactive=True,
         compact=True,
         compact_scale=button_size,
-        compact_width_scale=st.session_state[board_width_key],
-        compact_height_scale=st.session_state[board_height_key],
     )
 
-    if game_state.selected_question_id is not None:
-        _render_question_controls(game_state)
-    elif not game_state.unused_question_ids:
-        st.info("All questions in this round have been used.")
+    _render_question_controls_panel(game_state)
+    if (
+        game_state.selected_question_id is None
+        and not game_state.unused_question_ids
+    ):
         if st.button("Start next round", type="primary"):
             _run_command("CHANGE_ROUND", {}, "Next round started.")
             st.rerun()
@@ -138,39 +129,252 @@ def _render_controller(game_state: GameState) -> None:
     _render_screen_links()
     _render_display_controls(game_state)
     st.subheader(f"Round {game_state.current_round}")
-    board_setting_columns = st.columns(3, gap="small")
-    with board_setting_columns[0]:
-        st.slider(
-            "Button height (%)",
-            min_value=20,
-            max_value=100,
-            step=5,
-            format="%d%%",
-            key=board_height_key,
+    _render_controller_scale_control()
+
+
+def _controller_scale_value() -> int:
+    state_key = "vabanque-controller-scale"
+    widget_key = "vabanque-controller-scale-slider"
+    if state_key not in st.session_state:
+        previous_size = st.session_state.get("vabanque-board-button-size", 60)
+        if (
+            isinstance(previous_size, bool)
+            or not isinstance(previous_size, int)
+            or not 20 <= previous_size <= 100
+            or previous_size % 5 != 0
+        ):
+            previous_size = 60
+        st.session_state[state_key] = previous_size
+    if st.session_state.get(widget_key) != st.session_state[state_key]:
+        st.session_state[widget_key] = st.session_state[state_key]
+    return int(st.session_state[state_key])
+
+
+def _render_controller_scale_control() -> None:
+    state_key = "vabanque-controller-scale"
+    widget_key = "vabanque-controller-scale-slider"
+    _controller_scale_value()
+    st.slider(
+        "Overall controller scale (%)",
+        min_value=20,
+        max_value=100,
+        step=5,
+        format="%d%%",
+        key=widget_key,
+        on_change=_save_controller_scale,
+        args=(state_key, widget_key),
+        help="Scales the board text and score controls while preserving the board layout.",
+    )
+
+
+def _render_question_controls_panel(game_state: GameState) -> None:
+    has_question = game_state.selected_question_id is not None
+    available_questions = questions_for_round(game_state.current_round)
+    placeholder_question = next(
+        (
+            question
+            for question in available_questions
+            if question.question_id not in game_state.used_question_ids
+        ),
+        available_questions[0],
+    )
+    panel_question = (
+        question_for_id(game_state.selected_question_id)
+        if has_question
+        else placeholder_question
+    )
+    can_open_buzzers = (
+        has_question
+        and game_state.phase == "reading"
+        and game_state.question_revealed
+    )
+    if (
+        game_state.phase == "answering"
+        and game_state.buzzed_player_index is None
+    ):
+        raise RuntimeError("The answering phase has no buzzer team.")
+    can_mark_correct = has_question and game_state.phase == "answering"
+    can_offer_chance = has_question and (
+        game_state.phase == "answering"
+        or (
+            game_state.phase == "awaiting_host"
+            and game_state.last_answer_result != "correct"
+            and bool(game_state.eligible_player_indices)
+            and game_state.buzzed_player_index is not None
         )
-    with board_setting_columns[1]:
-        st.slider(
-            "Board width (%)",
-            min_value=20,
-            max_value=100,
-            step=5,
-            format="%d%%",
-            key=board_width_key,
+    )
+    can_close_question = (
+        has_question and game_state.phase == "awaiting_host"
+    )
+    close_label = (
+        "Next question"
+        if game_state.last_answer_result == "no_answer"
+        else "Close question"
+    )
+    if game_state.phase == "buzz_open":
+        information = "Buzzer Open"
+    elif game_state.last_answer_result == "no_answer":
+        information = "No player volunteered"
+    elif (
+        game_state.phase in {"answering", "awaiting_host"}
+        and game_state.buzzed_player_index is not None
+    ):
+        information = (
+            f"Player {game_state.buzzed_player_index + 1} "
+            "Takes the question"
         )
-    with board_setting_columns[2]:
-        st.slider(
-            "Overall controller scale (%)",
-            min_value=20,
-            max_value=100,
-            step=5,
-            format="%d%%",
-            key=board_size_key,
-            help="Scales the board text and score controls while preserving the board layout.",
-        )
+    else:
+        information = ""
+
+    st.markdown(
+        """
+        <style>
+        .st-key-vabanque-question-controls-panel textarea {
+            background: #123bba !important;
+            border-color: #07102e !important;
+            color: #ffffff !important;
+            -webkit-text-fill-color: #ffffff !important;
+            font-weight: 900 !important;
+            opacity: 1 !important;
+        }
+        .st-key-vabanque-question-controls-panel [data-testid="stWidgetLabel"] p {
+            color: #ffffff !important;
+            font-weight: 900 !important;
+        }
+        .st-key-vabanque-question-controls-panel button,
+        .st-key-vabanque-question-controls-panel button p {
+            font-weight: 900 !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    with st.container(key="vabanque-question-controls-panel"):
+        question_row = st.columns(2, gap="small")
+        with question_row[0]:
+            _render_controller_text_area(
+                "Question to be read",
+                value=(
+                    game_state.question_text
+                    if has_question
+                    else panel_question.question_text
+                ),
+                key="vabanque-question-to-read",
+                height=120,
+            )
+        with question_row[1]:
+            timer_label = (
+                "Time to answer"
+                if game_state.phase == "answering"
+                else "Time to buzzer"
+            )
+            countdown_deadline = (
+                game_state.sound_at
+                if game_state.phase in {"buzz_open", "answering"}
+                else None
+            )
+            components.render_phase_timer(
+                timer_label,
+                countdown_deadline,
+            )
+
+        answer_row = st.columns(2, gap="small")
+        with answer_row[0]:
+            _render_controller_text_area(
+                "Answer",
+                value=(
+                    game_state.answer_text
+                    if has_question
+                    else panel_question.answer_text
+                ),
+                key="vabanque-answer",
+                height=120,
+            )
+        with answer_row[1]:
+            if st.button(
+                "Correct Answer",
+                type="primary",
+                disabled=not can_mark_correct,
+                use_container_width=True,
+                key="vabanque-answer-correct",
+            ):
+                _run_command(
+                    "MARK_ANSWER_CORRECT",
+                    {},
+                    "Correct answer confirmed.",
+                )
+                st.rerun()
+
+        buzzer_row = st.columns(2, gap="small")
+        with buzzer_row[0]:
+            if st.button(
+                "Open Buzzers for Players",
+                type="primary",
+                disabled=not can_open_buzzers,
+                use_container_width=True,
+                key="vabanque-open-buzzers",
+            ):
+                _run_command("OPEN_BUZZERS", {}, "Buzzers opened.")
+                st.rerun()
+        with buzzer_row[1]:
+            if st.button(
+                "Chance for remaining Players",
+                disabled=not can_offer_chance,
+                use_container_width=True,
+                key="vabanque-chance-remaining",
+            ):
+                _run_command(
+                    "CHANCE_REMAINING",
+                    {},
+                    "Another buzz window opened.",
+                )
+                st.rerun()
+
+        finish_row = st.columns(2, gap="small")
+        with finish_row[0]:
+            _render_controller_text_area(
+                "Information",
+                value=information,
+                key="vabanque-question-information",
+                height=80,
+            )
+        with finish_row[1]:
+            if st.button(
+                close_label,
+                type=(
+                    "primary"
+                    if close_label == "Next question"
+                    else "secondary"
+                ),
+                disabled=not can_close_question,
+                use_container_width=True,
+                key="vabanque-close-question",
+            ):
+                _run_command("CLOSE_QUESTION", {}, "Question closed.")
+                st.rerun()
+
+
+def _render_controller_text_area(
+    label: str,
+    *,
+    value: str,
+    key: str,
+    height: int,
+) -> None:
+    st.session_state[key] = value
+    st.text_area(
+        label,
+        height=height,
+        disabled=True,
+        key=key,
+    )
+
+
+def _save_controller_scale(state_key: str, widget_key: str) -> None:
+    st.session_state[state_key] = st.session_state[widget_key]
 
 
 def _render_game_setup() -> None:
-    st.info("Enter the three team names to start a new game.")
     with st.form("vabanque-start-game-form"):
         columns = st.columns(len(PLAYERS))
         name_inputs = []
@@ -238,145 +442,6 @@ def _render_screen_links() -> None:
         """,
         unsafe_allow_html=True,
     )
-
-
-def _render_question_controls(game_state: GameState) -> None:
-    question = question_for_id(game_state.selected_question_id or "")
-    st.markdown(
-        f"**Selected:** {question.category} — {question.label} "
-        f"({question.points} points)"
-    )
-    st.info(game_state.question_text)
-
-    if game_state.phase in {"buzz_open", "answering", "awaiting_host"}:
-        st.success(f"Correct answer: {game_state.answer_text}")
-
-    if game_state.phase == "reading":
-        if game_state.question_revealed:
-            action_columns = st.columns(2)
-            with action_columns[0]:
-                if st.button(
-                    "Open buzzers for players",
-                    type="primary",
-                    key="vabanque-open-buzzers",
-                ):
-                    _run_command("OPEN_BUZZERS", {}, "Buzzers opened.")
-                    st.rerun()
-            with action_columns[1]:
-                if st.button(
-                    "Reveal answer",
-                    key="vabanque-reveal-answer",
-                ):
-                    _run_command("REVEAL_ANSWER", {}, "Answer revealed.")
-                    st.rerun()
-        return
-
-    if game_state.phase == "buzz_open":
-        st.info("Buzzers are open. First key press wins.")
-        _render_phase_timer("Buzz window closes in", game_state)
-        st.caption(
-            "Team 1: Left Ctrl · Team 2: Space · Team 3: Numpad Enter"
-        )
-        return
-
-    if game_state.phase == "answering":
-        index = game_state.buzzed_player_index
-        if index is None:
-            raise RuntimeError("The answering phase has no buzzer team.")
-        st.success(f"{game_state.teams[index].name} buzzed in.")
-        _render_phase_timer("Answer time closes in", game_state)
-        result_columns = st.columns(2)
-        with result_columns[0]:
-            if st.button(
-                "Correct answer / reveal answer",
-                type="primary",
-                key="vabanque-answer-correct",
-                use_container_width=True,
-            ):
-                _run_command(
-                    "MARK_ANSWER_CORRECT",
-                    {},
-                    "Correct answer confirmed.",
-                )
-                st.rerun()
-        with result_columns[1]:
-            if st.button(
-                "Chance for remaining teams",
-                key="vabanque-chance-remaining",
-                use_container_width=True,
-            ):
-                _run_command(
-                    "CHANCE_REMAINING",
-                    {},
-                    "Another buzz window opened.",
-                )
-                st.rerun()
-        return
-
-    if game_state.phase == "awaiting_host":
-        if game_state.last_answer_result == "no_answer":
-            st.warning("No player clicked for question.")
-            if st.button(
-                "Next question",
-                type="primary",
-                key="vabanque-next-after-no-buzz",
-                use_container_width=True,
-            ):
-                _run_command("CLOSE_QUESTION", {}, "Question closed.")
-                st.rerun()
-            return
-        if game_state.feedback:
-            st.warning(game_state.feedback)
-        action_columns = st.columns(3)
-        with action_columns[0]:
-            if not game_state.answer_revealed and st.button(
-                "Reveal answer",
-                key="vabanque-reveal-answer",
-                use_container_width=True,
-            ):
-                _run_command("REVEAL_ANSWER", {}, "Answer revealed.")
-                st.rerun()
-        with action_columns[1]:
-            if (
-                game_state.last_answer_result != "correct"
-                and game_state.eligible_player_indices
-                and game_state.buzzed_player_index is not None
-                and st.button(
-                    "Chance for remaining teams",
-                    key="vabanque-chance-remaining",
-                    use_container_width=True,
-                )
-            ):
-                _run_command(
-                    "CHANCE_REMAINING",
-                    {},
-                    "Another buzz window opened.",
-                )
-                st.rerun()
-        with action_columns[2]:
-            if st.button(
-                "Close question",
-                key="vabanque-close-question",
-                use_container_width=True,
-            ):
-                _run_command(
-                    "CLOSE_QUESTION",
-                    {},
-                    "Question closed.",
-                )
-                st.rerun()
-
-
-def _render_phase_timer(label: str, game_state: GameState) -> None:
-    if game_state.timer_deadline is None:
-        return
-    components.render_phase_timer(label, game_state.timer_deadline)
-    if game_state.sound_at is not None:
-        sound_delay = max(0.0, game_state.sound_at - time.time())
-        if sound_delay > 0:
-            st.caption(f"Warning sound in {sound_delay:.1f} seconds.")
-        else:
-            st.caption("Warning sound playing.")
 
 
 def _render_display_controls(game_state: GameState) -> None:

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from features.vabanque_game.state import (
     ANSWER_SECONDS,
+    BUZZ_SECONDS,
     PLAYER_INDICES,
     SOUND_DURATION_SECONDS,
     AnswerResult,
@@ -52,8 +53,8 @@ def _with_buzz_window(game_state: GameState, started_at: float) -> GameState:
         game_state,
         phase="buzz_open",
         buzzed_player_index=None,
-        timer_deadline=started_at + 4.5 + SOUND_DURATION_SECONDS,
-        sound_at=started_at + 4.5,
+        timer_deadline=started_at + BUZZ_SECONDS + SOUND_DURATION_SECONDS,
+        sound_at=started_at + BUZZ_SECONDS,
         sound_event_id=uuid4().hex,
         feedback="Buzzers are open for the remaining players.",
     )

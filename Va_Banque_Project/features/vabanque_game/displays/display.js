@@ -2,6 +2,7 @@
 
 (() => {
   const display = document.body.dataset.display;
+  const QUESTION_ANIMATION_DURATION_MS = 1000 / 1.3;
   const connectionState = document.getElementById("connection-state");
   const seenEventIds = new Set();
   let stateVersion = -1;
@@ -190,7 +191,9 @@
     );
     document.getElementById("question-feedback").textContent =
       state.feedback || "";
-    if (sourceRect) animateQuestionFromTile(selected, sourceRect);
+    if (sourceRect) {
+      animateQuestionFromTile(selected, sourceRect);
+    }
   }
 
   function renderBoard(state) {
@@ -303,7 +306,7 @@
         },
       ],
       {
-        duration: 3200,
+        duration: QUESTION_ANIMATION_DURATION_MS,
         easing: "cubic-bezier(0.22, 0.61, 0.36, 1)",
       },
     );

@@ -148,9 +148,11 @@ def questions_for_round(round_number: int) -> tuple[Question, ...]:
             category=f"Category {category_number}",
             label=f"Question {question_number}",
             points=question_number * 100,
-            question_text="Question text will be added later.",
+            question_text=(
+                f"Question Category {category_number} {question_number * 100}"
+            ),
             answer_text=(
-                f"Category {category_number} - {question_number * 100}"
+                f"Answer Category {category_number} {question_number * 100}"
             ),
         )
         for category_number in range(1, len(CATEGORIES) + 1)

@@ -21,7 +21,9 @@ from features.vabanque_game.commands import (
 )
 from features.vabanque_game.game_service import GameService
 from features.vabanque_game.repository import SQLiteGameRepository
-from features.vabanque_game.state import initial_game_state
+from features.vabanque_game.state import (
+    initial_game_state,
+)
 
 
 HOST_TOKEN = "test-host-token"
@@ -422,7 +424,6 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
     monkeypatch.setattr(ui.api_client, "load_game_state", lambda: state_box[0])
     monkeypatch.setattr(ui.api_client, "send_command", fake_send_command)
     monkeypatch.setattr(components, "render_sound_player", lambda *_args: None)
-    monkeypatch.setattr(components, "render_keyboard_buzzers", lambda *_args: None)
     monkeypatch.setattr(
         components,
         "render_controller_event_bridge",
@@ -432,6 +433,38 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
     page_path = Path(__file__).resolve().parents[1] / "pages" / "vabanque_game.py"
     app = AppTest.from_file(page_path).run()
     assert not app.exception
+    assert len(app.info) == 0
+    panel_text_areas = {
+        text_area.label: text_area for text_area in app.text_area
+    }
+    assert {
+        "Question to be read",
+        "Answer",
+        "Information",
+    }.issubset(panel_text_areas)
+    assert panel_text_areas["Question to be read"].value == (
+        "Question Category 1 100"
+    )
+    assert panel_text_areas["Answer"].value == "Answer Category 1 100"
+    panel_buttons = {
+        button.key: button
+        for button in app.button
+        if button.key in {
+            "vabanque-open-buzzers",
+            "vabanque-answer-correct",
+            "vabanque-chance-remaining",
+            "vabanque-close-question",
+        }
+    }
+    assert len(panel_buttons) == 4
+    assert all(button.disabled for button in panel_buttons.values())
+
+    scale_slider = next(
+        slider
+        for slider in app.slider
+        if slider.key == "vabanque-controller-scale-slider"
+    )
+    scale_slider.set_value(85).run()
 
     question_buttons = [
         button
@@ -454,7 +487,82 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
         {"question_id": target_id},
     )
     assert state_box[0].selected_question_id == target_id
+    panel_text_areas = {
+        text_area.label: text_area for text_area in app.text_area
+    }
+    assert panel_text_areas["Question to be read"].value == (
+        "Question Category 2 400"
+    )
+    assert panel_text_areas["Answer"].value == "Answer Category 2 400"
+
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque-open-buzzers"
+    ).click().run()
+    assert state_box[0].phase == "buzz_open"
+    panel_text_areas = {
+        text_area.label: text_area for text_area in app.text_area
+    }
+    assert panel_text_areas["Information"].value == "Buzzer Open"
+
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque-buzzer-player-0"
+    ).click().run()
+    assert state_box[0].phase == "answering"
+    panel_text_areas = {
+        text_area.label: text_area for text_area in app.text_area
+    }
+    assert panel_text_areas["Information"].value == (
+        "Player 1 Takes the question"
+    )
+    panel_buttons = {
+        button.key: button
+        for button in app.button
+        if button.key in {
+            "vabanque-open-buzzers",
+            "vabanque-answer-correct",
+            "vabanque-chance-remaining",
+            "vabanque-close-question",
+        }
+    }
+    assert panel_buttons["vabanque-open-buzzers"].disabled
+    assert not panel_buttons["vabanque-answer-correct"].disabled
+    scale_slider = next(
+        slider
+        for slider in app.slider
+        if slider.key == "vabanque-controller-scale-slider"
+    )
+    assert scale_slider.value == 85
     assert any(
         f".st-key-vabanque-question-{target_id} button" in markdown.value
         for markdown in app.markdown
     )
+
+    reset_button = next(
+        button
+        for button in app.button
+        if button.key == "vabanque-reset-game"
+    )
+    reset_button.click().run()
+    scale_slider = next(
+        slider
+        for slider in app.slider
+        if slider.key == "vabanque-controller-scale-slider"
+    )
+    assert scale_slider.value == 85
+
+    start_button = next(
+        button
+        for button in app.button
+        if button.label == "Start game"
+    )
+    start_button.click().run()
+    scale_slider = next(
+        slider
+        for slider in app.slider
+        if slider.key == "vabanque-controller-scale-slider"
+    )
+    assert scale_slider.value == 85
