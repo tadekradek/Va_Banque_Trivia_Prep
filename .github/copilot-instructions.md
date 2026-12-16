@@ -45,6 +45,7 @@ For each task follow LOCATE -> INSPECT -> MODIFY -> VALIDATE.
 - Reuse model communication infrastructure and generic chat UI across features where appropriate. Keep feature-specific prompts, model settings, context providers, and conversation histories isolated unless deliberate sharing is required.
 - Context providers should select relevant information from calculations, state, databases, or documents. Prefer direct queries for exact structured data, keyword/metadata search when adequate, and RAG only when semantic retrieval is justified.
 - Never dump all session state or complete datasets into model context by default. Send only authorized, relevant information. Preserve source references where useful. Never hardcode API keys or expose confidential data to unapproved model endpoints.
+- Whenever the default shared Vabanque model context in `features/vabanque_engine/prompts.py` changes, append its complete new text as the next numbered version in `features/vabanque_engine/model_context_versions.json`, including when Copilot makes the change. Preserve every earlier version and keep the latest archived text synchronized with the updated default. The app's “Update model Context” button also appends user-edited versions to this file.
 - Keep AI integration separate from Streamlit UI so provider changes do not require rewriting every page. Avoid unnecessary agent frameworks.
 
 ### 6. Correctness and change safety

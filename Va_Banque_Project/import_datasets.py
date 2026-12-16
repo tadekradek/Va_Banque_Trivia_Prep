@@ -46,6 +46,18 @@ _CSV_IMPORTS = {
         DATABASE_DIR / "music_trivia_world.sqlite3",
         ("position",),
     ),
+    "vabanque_domains.csv": CsvImport(
+        DATABASE_DIR / "vabanque_domains.sqlite3",
+        ("domain_id", "parent_domain_id"),
+    ),
+    "vabanque_question_types.csv": CsvImport(
+        DATABASE_DIR / "vabanque_question_types.sqlite3",
+        ("type_id", "family_id"),
+    ),
+    "vabanque_question_types.csv": CsvImport(
+        DATABASE_DIR / "vabanque_question_types.sqlite3",
+        ("type_id", "family_id"),
+    ),
     "pierwiastki_chemiczne_118.csv": CsvImport(
         DATABASE_DIR / "pierwiastki_chemiczne_118.sqlite3",
         ("Liczba atomowa", "Symbol"),
@@ -61,6 +73,7 @@ _CSV_IMPORTS = {
     ),
 }
 _WORKBOOK_IMPORTS = {
+    "type_of_question.xlsx": DATABASE_DIR / "type_of_question.sqlite3",
     "paintings_poland_final.xlsx": DATABASE_DIR / "paintings_poland_final.sqlite3",
 }
 

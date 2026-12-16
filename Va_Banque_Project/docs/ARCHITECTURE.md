@@ -15,6 +15,29 @@
   and reruns never import from or require source spreadsheets/CSVs. Runtime
   features query their SQLite databases. When an app workflow changes data, its
   human-readable CSV export in `data/` is updated with the database write.
+- Engines → Vabanque Engine queries `vabanque_domains.sqlite3` and
+  `vabanque_question_types.sqlite3`, imported from their repository-root CSV
+  sources. Domain records retain parent-domain IDs for level-by-level lookup.
+  Phase 1 keeps level-1 weights and descent probabilities in session state;
+  generation samples unique level-1 domains and conditionally selects level-2
+  and level-3 descendants. Phase 2 starts from the imported
+  `effective_weight_pct` values and keeps question-type weights session-scoped,
+  returning to those defaults for a new app session. Below Phase 2, the page
+  renders five difficulty-specific Question Generation GPT panels. Model
+  selection, output-token limit, reasoning effort, verbosity, model context,
+  and chatbot instructions are shared. Each panel keeps its own conversation
+  and prompt history. After drawing categories, the user can choose one and
+  send it to all five editable agent-message drafts with “Provide it to
+  agents”; category generation defaults to one result. Each of the first four
+  agents can pass its JSON output and inherited prior questions to the next
+  agent, whose prompt carries them in a `Poprzednie Pytania` field. Providing a
+  category sends its final name together with the level-1 database category.
+  Answer types come from `type_of_question.sqlite3`: an exact generated-category
+  row is preferred; a matching ancestor is used for deeper results, and
+  level-1-only results draw from the mapped descendants of that root. Five types
+  are sampled with replacement for the agent prompts. The shared model context loads from the latest tracked version in
+  `features/vabanque_engine/model_context_versions.json`; edits can be saved as
+  new versions and older versions restored from the Question 5/5 history panel.
 - Chemical Elements Table imports the `elements_database.xlsx` workbook into
   `data/databases/elements_database.sqlite3` through its explicit importer.
   The importer preserves worksheet columns, adds verified primary/foreign keys

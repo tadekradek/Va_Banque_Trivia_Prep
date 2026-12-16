@@ -4,6 +4,9 @@
 |---|---|---|---|---|
 | Countries | Natural Earth 1:10m Admin 0 | 258 country/map-area features; default de facto worldview | Public domain; includes more than sovereign countries and has disputed-boundary choices | https://www.naturalearthdata.com/downloads/10m-cultural-vectors/ |
 | Europe quiz outlines | User-provided `data/world_coor.csv` | Simplified WKT outlines override 45 of the 51 Europe quiz countries; the remaining six use the Countries layer | Provenance and licence are not recorded in the supplied file; the app labels them as unspecified | Not recorded |
+| Vabanque question domains | User-provided `data/vabanque_domains.csv` | 694 hierarchical domain records across levels 1–3; parent relationships use `parent_domain_id` | Provenance and licence are not recorded in the supplied file | Not recorded |
+| Vabanque question types | User-provided `data/vabanque_question_types.csv` | 70 question types in 10 families; effective weights sum to 100% | Provenance and licence are not recorded in the supplied file | Not recorded |
+| Vabanque answer types | User-provided `data/type_of_question.xlsx` | 114 category rows with 25 possible answer-type columns; column C matches level-2 domain names in the category database | Provenance and licence are not recorded in the supplied file | Not recorded |
 
 These source files are kept outside the app folder in the git-ignored
 repository-root `data/` directory. The Streamlit app reads imported SQLite

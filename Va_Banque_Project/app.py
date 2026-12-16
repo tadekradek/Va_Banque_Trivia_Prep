@@ -54,7 +54,10 @@ page = st.navigation(
             st.Page("pages/greek_mythology.py", title="Greek Mythology"),
             st.Page("pages/opera.py", title="Opera"),
             st.Page("pages/classical_music.py", title="Classical Music"),
-        ]
+        ],
+        "Engines": [
+            st.Page("pages/vabanque_engine.py", title="Vabanque Engine"),
+        ],
     },
     position="sidebar",
 )
