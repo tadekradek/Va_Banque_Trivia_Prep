@@ -19,7 +19,7 @@ def render_openai_settings(
     instructions_expanded: bool = False,
     context_instructions_stacked: bool = False,
     on_model_context_change: Callable[[], None] | None = None,
-    on_update_model_context: Callable[[str], None] | None = None,
+    on_update_model_context: Callable[[], None] | None = None,
 ) -> tuple[str, int, str, str, str, str, str | None]:
     left_column, right_column = st.columns((3, 2))
     with right_column:
@@ -89,7 +89,7 @@ def render_agent_context_settings(
     instructions_expanded: bool = False,
     stacked: bool = False,
     on_model_context_change: Callable[[], None] | None = None,
-    on_update_model_context: Callable[[str], None] | None = None,
+    on_update_model_context: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
     context_key = f"{key_prefix}_model_context"
     instructions_key = f"{key_prefix}_instructions"
@@ -172,7 +172,6 @@ def render_agent_context_settings(
                             key=f"{key_prefix}_update_context",
                             use_container_width=True,
                             on_click=on_update_model_context,
-                            args=(st.session_state[context_key],),
                         )
 
     if default_instructions is not None:

@@ -39,6 +39,60 @@ def initial_weights(domain_ids: tuple[str, ...]) -> dict[str, float]:
     }
 
 
+def default_level1_weights(
+    level1_domains: tuple[Domain, ...],
+) -> dict[str, float]:
+    if not level1_domains:
+        raise ValueError("At least one level-1 domain is required.")
+
+    domain_ids = tuple(domain.domain_id for domain in level1_domains)
+    if len(set(domain_ids)) != len(domain_ids):
+        raise ValueError("Level-1 domain IDs must be unique.")
+    if any(domain.hierarchy_level != 1 for domain in level1_domains):
+        raise ValueError("Default category weights require level-1 domains.")
+
+    raw_weights: dict[str, float] = {}
+    for domain in level1_domains:
+        weight = domain.waga
+        if (
+            isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not math.isfinite(weight)
+            or weight < 0
+        ):
+            raise ValueError(
+                f"waga for domain {domain.domain_id!r} must be a "
+                "non-negative number."
+            )
+        raw_weights[domain.domain_id] = float(weight)
+
+    total_weight = math.fsum(raw_weights.values())
+    if total_weight <= 0:
+        raise ValueError("Level-1 waga values must have a positive total.")
+
+    scaled = {
+        domain_id: weight / total_weight * _WEIGHT_PRECISION
+        for domain_id, weight in raw_weights.items()
+    }
+    units = {
+        domain_id: math.floor(value)
+        for domain_id, value in scaled.items()
+    }
+    remaining_units = _WEIGHT_PRECISION - sum(units.values())
+    remainder_order = sorted(
+        domain_ids,
+        key=lambda domain_id: scaled[domain_id] - units[domain_id],
+        reverse=True,
+    )
+    for domain_id in remainder_order[:remaining_units]:
+        units[domain_id] += 1
+
+    return {
+        domain_id: units[domain_id] / _WEIGHT_PRECISION
+        for domain_id in domain_ids
+    }
+
+
 def rebalance_weights(
     weights: Mapping[str, float],
     selected_domain_id: str,

@@ -10,7 +10,6 @@ from shared.config import DATABASE_DIR
 
 DATABASE_PATH = DATABASE_DIR / "vabanque_domains.sqlite3"
 QUESTION_TYPES_DATABASE_PATH = DATABASE_DIR / "vabanque_question_types.sqlite3"
-ANSWER_TYPES_DATABASE_PATH = DATABASE_DIR / "type_of_question.sqlite3"
 
 
 @dataclass(frozen=True)
@@ -20,6 +19,7 @@ class Domain:
     domain_name: str
     domain_path: str
     hierarchy_level: int
+    waga: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -42,10 +42,15 @@ def load_domains(database_path: Path = DATABASE_PATH) -> tuple[Domain, ...]:
         )
 
     with sqlite3.connect(database_path) as connection:
+        columns = {
+            str(row[1])
+            for row in connection.execute("PRAGMA table_info(records)")
+        }
+        waga_column = "waga" if "waga" in columns else "1.0"
         rows = connection.execute(
-            """
+            f"""
             SELECT domain_id, parent_domain_id, domain_name, domain_path,
-                   hierarchy_level
+                   hierarchy_level, {waga_column}
             FROM records
             ORDER BY CAST(hierarchy_level AS INTEGER), domain_id
             """
@@ -60,6 +65,7 @@ def load_domains(database_path: Path = DATABASE_PATH) -> tuple[Domain, ...]:
             domain_name=str(domain_name),
             domain_path=str(domain_path),
             hierarchy_level=int(hierarchy_level),
+            waga=_parse_domain_weight(waga, str(domain_id)),
         )
         for (
             domain_id,
@@ -67,92 +73,11 @@ def load_domains(database_path: Path = DATABASE_PATH) -> tuple[Domain, ...]:
             domain_name,
             domain_path,
             hierarchy_level,
+            waga,
         ) in rows
     )
     _validate_hierarchy(domains)
     return domains
-
-
-def load_answer_types_by_category(
-    database_path: Path = ANSWER_TYPES_DATABASE_PATH,
-) -> dict[str, tuple[str, ...]]:
-    database_path = Path(database_path)
-    if not database_path.is_file():
-        raise FileNotFoundError(
-            f"Vabanque answer-type database not found: {database_path}. "
-            "Run `python import_datasets.py --file type_of_question.xlsx` "
-            "from Va_Banque_Project."
-        )
-
-    with sqlite3.connect(database_path) as connection:
-        table_rows = connection.execute(
-            """
-            SELECT name
-            FROM sqlite_master
-            WHERE type = 'table' AND name != 'dataset_metadata'
-            """
-        ).fetchall()
-        answer_type_tables: list[tuple[str, tuple[str, ...]]] = []
-        for (table_name,) in table_rows:
-            quoted_table_name = _quote_sql_identifier(str(table_name))
-            columns = tuple(
-                str(row[1])
-                for row in connection.execute(
-                    f"PRAGMA table_info({quoted_table_name})"
-                )
-            )
-            answer_type_columns = tuple(
-                column for column in columns if column.startswith("Typ_")
-            )
-            if "Kategoria" in columns and answer_type_columns:
-                answer_type_tables.append(
-                    (str(table_name), answer_type_columns)
-                )
-
-        if len(answer_type_tables) != 1:
-            raise ValueError(
-                "The Vabanque answer-type database must contain exactly one "
-                "worksheet with Kategoria and Typ_ columns."
-            )
-
-        table_name, answer_type_columns = answer_type_tables[0]
-        quoted_table_name = _quote_sql_identifier(table_name)
-        quoted_category_column = _quote_sql_identifier("Kategoria")
-        selected_columns = ", ".join(
-            _quote_sql_identifier(column)
-            for column in ("Kategoria", *answer_type_columns)
-        )
-        rows = connection.execute(
-            f"SELECT {selected_columns} FROM {quoted_table_name} "
-            f"ORDER BY {quoted_category_column}"
-        ).fetchall()
-
-    answer_types_by_category: dict[str, tuple[str, ...]] = {}
-    for row in rows:
-        category_name = str(row[0] or "").strip()
-        if not category_name:
-            continue
-        if category_name in answer_types_by_category:
-            raise ValueError(
-                f"Duplicate answer-type category in database: "
-                f"{category_name!r}."
-            )
-        answer_types = tuple(
-            str(raw_value).strip()
-            for raw_value in row[1:]
-            if raw_value is not None and str(raw_value).strip()
-        )
-        if not answer_types:
-            raise ValueError(
-                f"Category {category_name!r} has no configured answer types."
-            )
-        answer_types_by_category[category_name] = answer_types
-
-    if not answer_types_by_category:
-        raise ValueError(
-            "The Vabanque answer-type database contains no category rows."
-        )
-    return answer_types_by_category
 
 
 def load_question_types(
@@ -322,5 +247,15 @@ def _parse_percentage(value: object, field_name: str, type_id: str) -> float:
     return percentage
 
 
-def _quote_sql_identifier(identifier: str) -> str:
-    return '"' + identifier.replace('"', '""') + '"'
+def _parse_domain_weight(value: object, domain_id: str) -> float:
+    try:
+        weight = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"waga for domain {domain_id!r} must be numeric."
+        ) from error
+    if not math.isfinite(weight) or weight < 0:
+        raise ValueError(
+            f"waga for domain {domain_id!r} must be a non-negative number."
+        )
+    return weight

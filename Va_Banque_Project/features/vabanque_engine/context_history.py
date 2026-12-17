@@ -8,6 +8,12 @@ from uuid import uuid4
 MODEL_CONTEXT_HISTORY_PATH = Path(__file__).with_name(
     "model_context_versions.json"
 )
+TYPE_ANSWER_MODEL_CONTEXT_HISTORY_PATH = Path(__file__).with_name(
+    "type_answer_model_context_versions.json"
+)
+CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH = Path(__file__).with_name(
+    "category_tweaker_model_context_versions.json"
+)
 
 
 @dataclass(frozen=True)

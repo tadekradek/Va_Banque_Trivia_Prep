@@ -6,10 +6,13 @@ from random import Random
 from types import SimpleNamespace
 
 import pytest
-from openpyxl import Workbook
 from streamlit.testing.v1 import AppTest
 
 from features.free_chat import ui as free_chat_ui
+from features.vabanque_engine.answer_types import (
+    draw_answer_types,
+    parse_answer_type_groups,
+)
 from features.vabanque_engine.context_history import (
     add_model_context_version,
     load_model_context_history,
@@ -19,15 +22,15 @@ from features.vabanque_engine.data import (
     Domain,
     QuestionType,
     default_question_type_weights,
-    load_answer_types_by_category,
     load_domains,
     load_question_types,
 )
 from features.vabanque_engine.generation import (
+    default_level1_weights,
     generate_categories,
     rebalance_weights,
 )
-from shared.tabular_database import import_csv, import_workbook
+from shared.tabular_database import import_csv
 
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
@@ -79,11 +82,12 @@ def test_load_domains_preserves_parent_relationships(tmp_path):
                 "domain_name",
                 "domain_path",
                 "hierarchy_level",
+                "waga",
             )
         )
-        writer.writerow(("ROOT", "", "Root", "Root", 1))
-        writer.writerow(("CHILD", "ROOT", "Child", "Root > Child", 2))
-        writer.writerow(("LEAF", "CHILD", "Leaf", "Root > Child > Leaf", 3))
+        writer.writerow(("ROOT", "", "Root", "Root", 1, 5))
+        writer.writerow(("CHILD", "ROOT", "Child", "Root > Child", 2, 3))
+        writer.writerow(("LEAF", "CHILD", "Leaf", "Root > Child > Leaf", 3, 2))
 
     import_csv(
         source_path,
@@ -98,6 +102,24 @@ def test_load_domains_preserves_parent_relationships(tmp_path):
         ("CHILD", "ROOT"),
         ("LEAF", "CHILD"),
     ]
+    assert [domain.waga for domain in domains] == [5.0, 3.0, 2.0]
+
+
+def test_default_level1_weights_follow_waga_proportionally():
+    domains = (
+        Domain("A", None, "A", "A", 1, 7),
+        Domain("B", None, "B", "B", 1, 5),
+        Domain("C", None, "C", "C", 1, 0),
+    )
+
+    weights = default_level1_weights(domains)
+
+    assert weights == {
+        "A": 0.583333,
+        "B": 0.416667,
+        "C": 0.0,
+    }
+    assert sum(weights.values()) == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(
@@ -152,77 +174,98 @@ def test_generate_categories_draws_unique_roots_and_descends_by_probability():
     assert by_root["B"].path == domains[3:5]
 
 
-def test_load_answer_types_by_category_reads_nonempty_cells(tmp_path):
-    source_path = tmp_path / "type_of_question.xlsx"
-    database_path = tmp_path / "type_of_question.sqlite3"
-    workbook = Workbook()
-    worksheet = workbook.active
-    worksheet.append(
-        ("ID", "Grupa", "Kategoria", "Typ_01", "Typ_02", "Typ_03")
+def test_parse_answer_type_groups_validates_and_preserves_probabilities():
+    groups = parse_answer_type_groups(
+        """
+        {
+          "groups": [
+            {"name": "Names", "probability": 0.7, "types": ["Person", "Place"]},
+            {"name": "Numbers", "probability": 0.3, "types": ["Year"]}
+          ]
+        }
+        """
     )
-    worksheet.append(
-        (1, "Sztuki", "Style i kierunki", "Nazwa stylu", None, "Muzeum")
+
+    assert [(group.name, group.probability, group.types) for group in groups] == [
+        ("Names", 0.7, ("Person", "Place")),
+        ("Numbers", 0.3, ("Year",)),
+    ]
+
+
+def test_parse_answer_type_groups_accepts_percentage_context_format():
+    groups = parse_answer_type_groups(
+        """
+        {
+          "groups": [
+            {
+              "group_name": "Names",
+              "selection_probability": 60,
+              "types": ["Person", "Place"]
+            },
+            {
+              "group_name": "Numbers",
+              "selection_probability": 40,
+              "types": ["Year"]
+            }
+          ]
+        }
+        """
     )
-    workbook.save(source_path)
 
-    import_workbook(source_path, database_path)
+    assert [(group.name, group.probability) for group in groups] == [
+        ("Names", 0.6),
+        ("Numbers", 0.4),
+    ]
 
-    assert load_answer_types_by_category(database_path) == {
-        "Style i kierunki": ("Nazwa stylu", "Muzeum"),
+
+@pytest.mark.parametrize(
+    "content",
+    (
+        '{"groups":[{"name":"A","probability":0.6,"types":["One"]}]}',
+        '{"groups":[{"name":"A","probability":true,"types":["One"]}]}',
+        '{"groups":[{"name":"A","probability":1,"types":[]}]}',
+        '{"groups":[{"name":"A","probability":1,"types":["One","One"]}]}',
+        '{"groups":[{"group_name":"A","selection_probability":99,'
+        '"types":["One"]}]}',
+        '{"groups":[{"group_name":"A","selection_probability":100.0,'
+        '"types":["One"]}]}',
+    ),
+)
+def test_parse_answer_type_groups_rejects_invalid_groups(content):
+    with pytest.raises(ValueError):
+        parse_answer_type_groups(content)
+
+
+def test_draw_answer_types_uses_group_probabilities_and_uniform_types():
+    groups = parse_answer_type_groups(
+        """
+        {
+          "groups": [
+            {"name": "Names", "probability": 0.8, "types": ["Person", "Place"]},
+            {"name": "Numbers", "probability": 0.2, "types": ["Year"]}
+          ]
+        }
+        """
+    )
+
+    draws = draw_answer_types(groups, 20_000, rng=Random(42))
+    name_group_draws = [
+        answer_type for group, answer_type in draws if group == "Names"
+    ]
+
+    assert sum(group == "Names" for group, _ in draws) / len(draws) == pytest.approx(
+        0.8,
+        abs=0.015,
+    )
+    assert name_group_draws.count("Person") / len(name_group_draws) == pytest.approx(
+        0.5,
+        abs=0.02,
+    )
+    assert set(answer_type for _, answer_type in draws) == {
+        "Person",
+        "Place",
+        "Year",
     }
-
-
-def test_answer_type_options_use_category_and_hierarchy():
-    domains = (
-        Domain("ART", None, "Sztuka", "Sztuka", 1),
-        Domain("STYLE", "ART", "Style i kierunki", "Sztuka > Style", 2),
-        Domain("BAUHAUS", "STYLE", "Bauhaus", "Sztuka > Style > Bauhaus", 3),
-        Domain("DESIGN", "ART", "Design i moda", "Sztuka > Design", 2),
-    )
-    answer_types_by_category = {
-        "Style i kierunki": ("Nazwa stylu", "Muzeum"),
-        "Design i moda": ("Ubranie", "Projektantka"),
-    }
-
-    assert ui._answer_type_options_for_category(
-        ("Style i kierunki", "Sztuka"),
-        domains,
-        answer_types_by_category,
-    ) == ("Nazwa stylu", "Muzeum")
-    assert ui._answer_type_options_for_category(
-        ("Bauhaus", "Sztuka"),
-        domains,
-        answer_types_by_category,
-    ) == ("Nazwa stylu", "Muzeum")
-    assert ui._answer_type_options_for_category(
-        ("Sztuka", "Sztuka"),
-        domains,
-        answer_types_by_category,
-    ) == ("Nazwa stylu", "Muzeum", "Ubranie", "Projektantka")
-
-
-def test_answer_types_are_drawn_with_replacement():
-    available_types = (
-        "Modelka",
-        "Projektantka",
-        "Miasto",
-        "Muzeum",
-        "Ubranie",
-    )
-    answer_types = ui._select_answer_types(
-        available_types,
-        rng=Random(2),
-    )
-
-    assert len(answer_types) == 5
-    assert set(answer_types) <= set(available_types)
-    assert len(set(answer_types)) < len(answer_types)
-
-
-def test_answer_types_are_unrestricted_without_available_types():
-    assert ui._select_answer_types((), rng=Random(2)) == (
-        "dowolny typ odpowiedzi",
-    ) * 5
 
 
 def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
@@ -244,15 +287,26 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         "load_question_types",
         lambda: question_types,
     )
-    monkeypatch.setattr(ui, "load_answer_types_by_category", lambda: {})
     model_outputs = iter(
         (
+            '{"status":"bez_twistu","powod":"No applicable twist."}',
+            (
+                '{"groups":['
+                '{"group_name":"Names","selection_probability":60,'
+                '"types":["Person","Place"]},'
+                '{"group_name":"Numbers","selection_probability":40,'
+                '"types":["Year"]}'
+                ']}'
+            ),
             '{"clue":"Bot 2 clue","answer":"Bot 2 answer"}',
             '{"clue":"Bot 3 clue","answer":"Bot 3 answer"}',
         )
     )
+    model_inputs = []
+    cleared_history_paths = []
 
-    def fake_create_response(**_kwargs):
+    def fake_create_response(**kwargs):
+        model_inputs.append(kwargs["input"])
         return SimpleNamespace(
             status="completed",
             incomplete_details=None,
@@ -280,15 +334,51 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         "save_prompt_response",
         lambda *_args: None,
     )
+    monkeypatch.setattr(
+        ui,
+        "clear_prompt_history",
+        lambda path: cleared_history_paths.append(path),
+    )
     monkeypatch.setenv("OPENAI_API_KEY", "test-key")
     context_history_path = tmp_path / "model-context-versions.json"
+    type_context_history_path = (
+        tmp_path / "type-answer-model-context-versions.json"
+    )
+    category_tweaker_context_history_path = (
+        tmp_path / "category-tweaker-model-context-versions.json"
+    )
+    initial_type_context = load_model_context_history(
+        ui.TYPE_ANSWER_MODEL_CONTEXT_HISTORY_PATH
+    ).versions[-1].content
+    initial_category_tweaker_context = load_model_context_history(
+        ui.CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH
+    ).versions[-1].content
+    monkeypatch.setattr(
+        ui,
+        "TYPE_ANSWER_MODEL_CONTEXT_HISTORY_PATH",
+        type_context_history_path,
+    )
+    monkeypatch.setattr(
+        ui,
+        "CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH",
+        category_tweaker_context_history_path,
+    )
+
+    def save_context_version(content, path=None):
+        return add_model_context_version(
+            content,
+            path if path is not None else context_history_path,
+        )
+
     monkeypatch.setattr(
         ui,
         "add_model_context_version",
-        lambda content: add_model_context_version(
-            content,
-            context_history_path,
-        ),
+        save_context_version,
+    )
+    save_context_version(initial_type_context, type_context_history_path)
+    save_context_version(
+        initial_category_tweaker_context,
+        category_tweaker_context_history_path,
     )
 
     app = (
@@ -308,47 +398,129 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         [
             text_area
             for text_area in app.text_area
-            if text_area.key.endswith("_input_draft")
+            if (
+                text_area.key.startswith("vabanque_question_generation_gpt")
+                and text_area.key.endswith("_input_draft")
+            )
         ]
+    ) == 5
+    assert sum(
+        button.label == "Clear conversation and questions history"
+        for button in app.button
     ) == 5
     assert all(
         "Typ Odpowiedzi: {{type_of_answer}}" in text_area.value
         for text_area in app.text_area
-        if text_area.key.endswith("_input_draft")
+        if (
+            text_area.key.startswith("vabanque_question_generation_gpt")
+            and text_area.key.endswith("_input_draft")
+        )
     )
     assert sum(
         selectbox.label == "OpenAI model" for selectbox in app.selectbox
-    ) == 1
+    ) == 3
     assert sum(
         number_input.label == "Maximum output tokens"
         for number_input in app.number_input
-    ) == 1
+    ) == 3
+    assert any(
+        expander.label == "Category Tweaker"
+        for expander in app.expander
+    )
+    assert any(
+        expander.label == "Type of Answers Generator GPT"
+        for expander in app.expander
+    )
+    assert any(
+        expander.label == "Question Generator GPT"
+        for expander in app.expander
+    )
+    assert not next(
+        expander
+        for expander in app.expander
+        if expander.label == "Question Generator GPT"
+    ).proto.expanded
+    type_settings_prefix = "vabanque_type_answers_generator_settings"
+    assert app.session_state[
+        f"{type_settings_prefix}_model_context"
+    ] == initial_type_context
+    assert app.session_state[f"{type_settings_prefix}_instructions"] == ""
+    category_tweaker_settings_prefix = "vabanque_category_tweaker_settings"
+    assert app.session_state[
+        f"{category_tweaker_settings_prefix}_model_context"
+    ] == initial_category_tweaker_context
+    assert (
+        app.session_state[f"{category_tweaker_settings_prefix}_instructions"]
+        == ""
+    )
+    assert not any(
+        button.label == "Send category to twister"
+        for button in app.button
+    )
+    assert any(
+        text_area.key == "vabanque_type_answers_generator_input_draft"
+        and "Kategoria: {{generated_category}}" in text_area.value
+        for text_area in app.text_area
+    )
     sidebar_expander_labels = [
         expander.label for expander in app.sidebar.expander
     ]
+    assert "Category Tweaker Context Versions" in sidebar_expander_labels
+    assert "Type of Answers Generator Context Versions" in sidebar_expander_labels
     question_five_history_index = sidebar_expander_labels.index(
         "Question 5/5 prompt history"
     )
     assert sidebar_expander_labels[question_five_history_index + 1] == (
-        "Model Context versions"
+        "Questions Generator Context Versions"
     )
     next(
-        button for button in app.button if button.label == "▼ Model context"
+        button
+        for button in app.button
+        if button.key == f"{category_tweaker_settings_prefix}_toggle_context"
+    ).click().run()
+    category_context_key = (
+        f"{category_tweaker_settings_prefix}_model_context"
+    )
+    next(
+        text_area
+        for text_area in app.text_area
+        if text_area.key == category_context_key
+    ).set_value("Updated Category Tweaker context")
+    next(
+        button
+        for button in app.button
+        if button.key == f"{category_tweaker_settings_prefix}_update_context"
+    ).click()
+    app.run()
+    assert app.session_state[category_context_key] == (
+        "Updated Category Tweaker context"
+    )
+    assert load_model_context_history(
+        category_tweaker_context_history_path
+    ).versions[-1].content == "Updated Category Tweaker context"
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_question_generation_gpt_toggle_context"
     ).click().run()
     assert any(
         button.label == "Update model Context" for button in app.button
     )
     context_key = "vabanque_question_generation_gpt_model_context"
     original_context = app.session_state[context_key]
-    next(
-        text_area for text_area in app.text_area
+    context_text_area = next(
+        text_area
+        for text_area in app.text_area
         if text_area.key == context_key
-    ).set_value("Updated context for UI test")
+    )
+    update_context_button = next(
+        button
+        for button in app.button
+        if button.key == "vabanque_question_generation_gpt_update_context"
+    )
+    context_text_area.set_value("Updated context for UI test")
+    update_context_button.click()
     app.run()
-    next(
-        button for button in app.button
-        if button.label == "Update model Context"
-    ).click().run()
     assert app.session_state[
         "vabanque_question_generation_gpt_model_context_value"
     ] == "Updated context for UI test"
@@ -394,7 +566,10 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
     assert all(
         "{{generated_category}}" in text_area.value
         for text_area in app.text_area
-        if text_area.key.endswith("_input_draft")
+        if (
+            text_area.key.startswith("vabanque_question_generation_gpt")
+            and text_area.key.endswith("_input_draft")
+        )
     )
     assert app.session_state["vabanque_engine_question_type_weights"] == {
         "A01": 0.4,
@@ -446,7 +621,186 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
     next(
         button
         for button in app.button
-        if button.label == "Provide Category and Type of Answers to Agents"
+        if button.label == "Send category to twister"
+    ).click().run()
+    assert any(
+        element.value == "Sent successfully." for element in app.success
+    )
+    original_category = app.session_state[
+        "vabanque_engine_category_tweaker_input_category_context"
+    ][0]
+    tweaker_prompt_key = "vabanque_category_tweaker_input_draft"
+    assert app.session_state[tweaker_prompt_key] == original_category
+    probability_slider = next(
+        slider
+        for slider in app.slider
+        if slider.key == "vabanque_engine_category_tweaker_probability"
+    )
+    probability_slider.set_value(1.0)
+    app.run()
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_perform_category_twist"
+    ).click().run()
+    assert not app.exception
+    assert app.session_state[
+        "vabanque_engine_category_tweaker_outcome"
+    ] == "no_twist"
+    assert app.session_state[
+        "vabanque_engine_category_tweaker_final_category_context"
+    ][0] == original_category
+    assert any(
+        element.value == "Twister was not performed."
+        for element in app.info
+    )
+    assert not any(
+        "bez_twistu" in element.value for element in app.code
+    )
+    assert not any(
+        caption.value.startswith("Token usage ·")
+        for caption in app.caption
+    )
+    assert model_inputs[0][0]["content"] == "Updated Category Tweaker context"
+    assert model_inputs[0][1]["content"] == original_category
+    assert any(
+        button.key
+        == "vabanque_engine_send_category_to_type_answers_generator"
+        for button in app.button
+    )
+    assert not any(
+        button.key
+        == "vabanque_engine_send_twisted_category_to_question_generators"
+        for button in app.button
+    )
+    next(
+        button
+        for button in app.button
+        if button.key
+        == "vabanque_engine_send_category_to_type_answers_generator"
+    ).click().run()
+    generated_category = app.session_state[
+        "vabanque_engine_type_answer_category_context"
+    ][0]
+    generator_prompt_key = "vabanque_type_answers_generator_input_draft"
+    assert f"Kategoria: {generated_category}" in app.session_state[
+        generator_prompt_key
+    ]
+    assert generated_category == original_category
+    assert "Dodatkowa zasada:" not in app.session_state[generator_prompt_key]
+    assert "vabanque_engine_provided_category" not in app.session_state
+    assert not any(
+        button.key == "vabanque_engine_draw_types" for button in app.button
+    )
+    assert not any(
+        button.key == "vabanque_engine_send_types_to_question_generators"
+        for button in app.button
+    )
+    generate_button_index = next(
+        index
+        for index, button in enumerate(app.button)
+        if button.key == "vabanque_engine_generate_types"
+    )
+    phase2_button_index = next(
+        index
+        for index, button in enumerate(app.button)
+        if button.key == "vabanque_engine_distribute_question_types_equally"
+    )
+    assert phase2_button_index < generate_button_index
+
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_generate_types"
+    ).click().run()
+    assert not app.exception
+    assert app.session_state[
+        "vabanque_engine_type_answer_generated_response"
+    ]
+    assert any(
+        caption.value.startswith("Token usage · input: 1")
+        for caption in app.caption
+    )
+    assert app.session_state[
+        "vabanque_engine_drawn_answer_type_groups"
+    ]
+    assert "vabanque_engine_drawn_answer_type_draws" not in app.session_state
+    assert any(
+        button.key == "vabanque_engine_draw_types" for button in app.button
+    )
+    assert not any(
+        button.key == "vabanque_engine_send_types_to_question_generators"
+        for button in app.button
+    )
+    assert sum(
+        selectbox.label == "OpenAI model" for selectbox in app.selectbox
+    ) == 3
+    assert model_inputs[1][0]["content"] == initial_type_context
+    assert any(
+        message["content"] == f"Kategoria: {generated_category}"
+        for message in model_inputs[1]
+    )
+    assert "Jesteś autorem pytań" in app.session_state[
+        "vabanque_question_generation_gpt_model_context"
+    ]
+    next(
+        button
+        for button in app.button
+        if button.key == f"{type_settings_prefix}_toggle_context"
+    ).click().run()
+    type_context_text_area = next(
+        text_area
+        for text_area in app.text_area
+        if text_area.key == f"{type_settings_prefix}_model_context"
+    )
+    type_update_context_button = next(
+        button
+        for button in app.button
+        if button.key == f"{type_settings_prefix}_update_context"
+    )
+    type_context_text_area.set_value("Updated Type of Answers context")
+    type_update_context_button.click()
+    app.run()
+    assert app.session_state[
+        f"{type_settings_prefix}_model_context"
+    ] == "Updated Type of Answers context"
+    assert load_model_context_history(
+        type_context_history_path
+    ).versions[-1].content == "Updated Type of Answers context"
+    assert "Type of Answers Generator Context Versions" in [
+        expander.label for expander in app.sidebar.expander
+    ]
+
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_draw_types"
+    ).click().run()
+    assert not app.exception
+    drawn_groups = app.session_state[
+        "vabanque_engine_drawn_answer_type_groups"
+    ]
+    answer_type_draws = app.session_state[
+        "vabanque_engine_drawn_answer_type_draws"
+    ]
+    assert len(answer_type_draws) == 5
+    assert any(
+        button.key == "vabanque_engine_send_types_to_question_generators"
+        for button in app.button
+    )
+    assert {group.name for group in drawn_groups} == {"Names", "Numbers"}
+    assert all(
+        answer_type in next(
+            group.types for group in drawn_groups if group.name == group_name
+        )
+        for group_name, answer_type in answer_type_draws
+    )
+
+    next(
+        button
+        for button in app.button
+        if button.key
+        == "vabanque_engine_send_types_to_question_generators"
     ).click().run()
     provided_category = app.session_state[
         "vabanque_engine_provided_category"
@@ -457,14 +811,23 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
     provided_answer_types = app.session_state[
         "vabanque_engine_provided_answer_types"
     ]
+    provided_groups = app.session_state[
+        "vabanque_engine_provided_answer_type_groups"
+    ]
+    provided_answer_type_draws = app.session_state[
+        "vabanque_engine_provided_answer_type_draws"
+    ]
     assert provided_category_context[0] == provided_category
     assert provided_category_context[1] in {"Category A", "Category B"}
     assert len(provided_answer_types) == 5
+    assert len(provided_answer_type_draws) == 5
+    assert {group.name for group in provided_groups} == {"Names", "Numbers"}
     for question_number in range(1, 6):
         draft = app.session_state[
             f"{ui._question_key_prefix(question_number)}_input_draft"
         ]
         assert f"Kategoria: {provided_category}" in draft
+        assert "Dodatkowa zasada:" not in draft
         assert "{{generated_category}}" not in draft
         assert (
             f"Typ Odpowiedzi: {provided_answer_types[question_number - 1]}"
@@ -545,3 +908,213 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
     ]
     assert "Pierwsza wskazówka" in question_3_prompt
     assert "Druga wskazówka" in question_3_prompt
+
+    question_2_key_prefix = ui._question_key_prefix(2)
+    app.session_state[ui._previous_questions_state_key(2)] = [
+        {"clue": "Stale clue", "answer": "Stale answer"}
+    ]
+    app.session_state[f"{question_2_key_prefix}_messages"] = [
+        {"role": "assistant", "content": "Stale conversation"}
+    ]
+    app.run()
+    next(
+        button
+        for button in app.button
+        if button.key == f"{question_2_key_prefix}_clear_conversation"
+    ).click().run()
+    assert app.session_state[f"{question_2_key_prefix}_messages"] == []
+    assert (
+        ui._previous_questions_state_key(2) not in app.session_state
+    )
+    assert (
+        "Poprzednie Pytania: {previous_questions}"
+        in app.session_state[f"{question_2_key_prefix}_input_draft"]
+    )
+    assert cleared_history_paths[-1].name == (
+        "vabanque_question_2_of_5_prompts.json"
+    )
+
+def test_twisted_category_bypasses_type_answer_generator(monkeypatch):
+    domains = (
+        Domain("A", None, "Category A", "Category A", 1),
+    )
+    question_types = (
+        QuestionType("A01", "A", "Fact", 100, 100, "Direct fact question"),
+    )
+    monkeypatch.setattr(ui, "load_domains", lambda: domains)
+    monkeypatch.setattr(ui, "load_question_types", lambda: question_types)
+    twist_response = (
+        '{"status":"ok","kategoria":"Twisted category",'
+        '"dla_generatora":{"zasada":"Every answer starts with M.",'
+        '"zakazy":["Do not repeat answers.","Do not reveal answers."]}}'
+    )
+    model_inputs = []
+
+    def fake_create_response(**kwargs):
+        model_inputs.append(kwargs["input"])
+        return SimpleNamespace(
+            status="completed",
+            incomplete_details=None,
+            output_text=twist_response,
+            usage=SimpleNamespace(
+                input_tokens=1,
+                output_tokens=1,
+                output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+            ),
+        )
+
+    monkeypatch.setattr(free_chat_ui, "create_response", fake_create_response)
+    monkeypatch.setattr(free_chat_ui, "load_dotenv", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        free_chat_ui,
+        "record_prompt",
+        lambda *_args: SimpleNamespace(prompt_id="test"),
+    )
+    monkeypatch.setattr(free_chat_ui, "save_prompt_response", lambda *_args: None)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+
+    app = (
+        AppTest.from_file(APP_PATH)
+        .run()
+        .switch_page("pages/vabanque_engine.py")
+        .run()
+    )
+    assert not app.exception
+    next(
+        button
+        for button in app.button
+        if button.label == "Generate categories"
+    ).click().run()
+    next(
+        button
+        for button in app.button
+        if button.label == "Send category to twister"
+    ).click().run()
+    next(
+        slider
+        for slider in app.slider
+        if slider.key == "vabanque_engine_category_tweaker_probability"
+    ).set_value(1.0)
+    app.run()
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_perform_category_twist"
+    ).click().run()
+
+    assert len(model_inputs) == 1
+    assert any(element.value == twist_response for element in app.code)
+    assert any(
+        caption.value.startswith("Token usage · input:")
+        for caption in app.caption
+    )
+    assert any(
+        button.key
+        == "vabanque_engine_send_twisted_category_to_question_generators"
+        for button in app.button
+    )
+    assert not any(
+        button.key
+        == "vabanque_engine_send_category_to_type_answers_generator"
+        for button in app.button
+    )
+    next(
+        button
+        for button in app.button
+        if button.key
+        == "vabanque_engine_send_twisted_category_to_question_generators"
+    ).click().run()
+    assert any(
+        element.value == "Sent successfully." for element in app.success
+    )
+
+    assert app.session_state["vabanque_engine_provided_category"] == (
+        "Twisted category"
+    )
+    assert "vabanque_engine_type_answer_category_context" not in app.session_state
+    assert "vabanque_engine_provided_answer_types" not in app.session_state
+    for question_number in range(1, 6):
+        draft = app.session_state[
+            f"{ui._question_key_prefix(question_number)}_input_draft"
+        ]
+        assert "Kategoria: Twisted category" in draft
+        assert "Dodatkowa zasada: Every answer starts with M." in draft
+        assert (
+            'Zakazy: ["Do not repeat answers.", "Do not reveal answers."]'
+            in draft
+        )
+        assert "Typ Odpowiedzi:" not in draft
+    question_context = app.session_state[
+        "vabanque_question_generation_gpt_model_context"
+    ]
+    assert "Dodatkowa zasada i zakazy twistu kategorii" in question_context
+    assert "Every answer starts with M." not in question_context
+
+    next(
+        button
+        for button in app.button
+        if button.label == "Generate categories"
+    ).click().run()
+    next(
+        button
+        for button in app.button
+        if button.label == "Send category to twister"
+    ).click().run()
+    next(
+        slider
+        for slider in app.slider
+        if slider.key == "vabanque_engine_category_tweaker_probability"
+    ).set_value(0.0)
+    app.run()
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_perform_category_twist"
+    ).click().run()
+
+    assert len(model_inputs) == 1
+    assert any(
+        element.value == "Twister was not performed." for element in app.info
+    )
+    assert not app.code
+    assert not any(
+        caption.value.startswith("Token usage ·")
+        for caption in app.caption
+    )
+    assert any(
+        button.key
+        == "vabanque_engine_send_category_to_type_answers_generator"
+        for button in app.button
+    )
+    assert not any(
+        button.key
+        == "vabanque_engine_send_twisted_category_to_question_generators"
+        for button in app.button
+    )
+
+
+def test_question_generator_expands_when_agent_has_messages():
+    app = AppTest.from_string(
+        """
+import streamlit as st
+from features.vabanque_engine.ui import _has_question_agent_conversation
+
+with st.expander(
+    "Question Generator GPT",
+    expanded=_has_question_agent_conversation(),
+):
+    st.write("Question agents")
+"""
+    ).run()
+
+    assert not app.exception
+    assert not app.expander[0].proto.expanded
+
+    first_agent_key_prefix = ui._question_key_prefix(1)
+    app.session_state[f"{first_agent_key_prefix}_messages"] = [
+        {"role": "assistant", "content": "Generated question"}
+    ]
+    app.run()
+
+    assert not app.exception
+    assert app.expander[0].proto.expanded

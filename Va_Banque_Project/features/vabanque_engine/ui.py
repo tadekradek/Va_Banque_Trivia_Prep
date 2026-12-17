@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
 from functools import partial
-from random import Random
+from pathlib import Path
+from random import random
 
 import streamlit as st
 
+from features.free_chat.history import clear_prompt_history
 from features.free_chat.ui import (
     OpenAIChatSettings,
     render as render_free_chat,
@@ -16,17 +17,24 @@ from features.vabanque_engine.data import (
     QuestionType,
     children_by_parent,
     default_question_type_weights,
-    load_answer_types_by_category,
     load_domains,
     load_question_types,
 )
 from features.vabanque_engine.context_history import (
+    CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH,
     ModelContextVersion,
+    MODEL_CONTEXT_HISTORY_PATH,
+    TYPE_ANSWER_MODEL_CONTEXT_HISTORY_PATH,
     add_model_context_version,
     load_model_context_history,
 )
+from features.vabanque_engine.answer_types import (
+    draw_answer_types,
+    parse_answer_type_groups,
+)
 from features.vabanque_engine.generation import (
     GeneratedCategory,
+    default_level1_weights,
     generate_categories,
     initial_weights,
     rebalance_weights,
@@ -34,19 +42,25 @@ from features.vabanque_engine.generation import (
 from features.vabanque_engine.prompts import (
     ANSWER_TYPE_CONTEXT_UPDATE,
     AGENT_MESSAGE_TEMPLATES,
+    CATEGORY_TWIST_CONTEXT_UPDATE,
     DEFAULT_QUESTION_GENERATION_CONTEXT,
     GENERATED_CATEGORY_PLACEHOLDER,
     LEGACY_DEFAULT_QUESTION_GENERATION_PROMPT,
     PREVIOUS_QUESTIONS_PLACEHOLDER,
     PREVIOUS_QUESTIONS_CONTEXT_REMINDER,
+    QUESTION_GENERATION_CLUE_STYLE_CONTEXT_UPDATE,
     QUESTION_GENERATION_CONTEXT_UPDATE,
+    TYPE_ANSWER_GENERATION_PROMPT_TEMPLATE,
     TYPE_OF_ANSWER_PLACEHOLDER,
 )
 from shared.config import PROJECT_DIR
-from shared.openai_ui import render_openai_settings
+from shared.openai_ui import render_openai_settings, render_token_usage
 
 
 _CATEGORY_IDS_KEY = "vabanque_engine_level1_ids"
+_CATEGORY_DEFAULT_WEIGHTS_KEY = (
+    "vabanque_engine_level1_default_weights"
+)
 _WEIGHTS_KEY = "vabanque_engine_level1_weights"
 _LEVEL2_PROBABILITIES_KEY = "vabanque_engine_level2_probabilities"
 _LEVEL3_PROBABILITIES_KEY = "vabanque_engine_level3_probabilities"
@@ -60,7 +74,36 @@ _PROVIDED_CATEGORY_KEY = "vabanque_engine_provided_category"
 _PROVIDED_CATEGORY_CONTEXT_KEY = (
     "vabanque_engine_provided_category_context"
 )
+_PROVIDED_CATEGORY_TWIST_CONTEXT_KEY = (
+    "vabanque_engine_provided_category_twist_context"
+)
 _PROVIDED_ANSWER_TYPES_KEY = "vabanque_engine_provided_answer_types"
+_DRAWN_ANSWER_TYPES_KEY = "vabanque_engine_drawn_answer_types"
+_DRAWN_ANSWER_TYPE_GROUPS_KEY = (
+    "vabanque_engine_drawn_answer_type_groups"
+)
+_DRAWN_ANSWER_TYPE_DRAWS_KEY = (
+    "vabanque_engine_drawn_answer_type_draws"
+)
+_PROVIDED_ANSWER_TYPE_GROUPS_KEY = (
+    "vabanque_engine_provided_answer_type_groups"
+)
+_PROVIDED_ANSWER_TYPE_DRAWS_KEY = (
+    "vabanque_engine_provided_answer_type_draws"
+)
+_TYPE_ANSWER_GENERATOR_PREFIX = "vabanque_type_answers_generator"
+_TYPE_ANSWER_CATEGORY_CONTEXT_KEY = (
+    "vabanque_engine_type_answer_category_context"
+)
+_TYPE_ANSWER_GENERATOR_ERROR_KEY = (
+    "vabanque_engine_type_answer_generator_error"
+)
+_TYPE_ANSWER_GENERATED_RESPONSE_KEY = (
+    "vabanque_engine_type_answer_generated_response"
+)
+_TYPE_ANSWER_ASSIGNMENT_STATUS_KEY = (
+    "vabanque_engine_type_answer_assignment_status"
+)
 _COUNT_DEFAULT_VERSION_KEY = "vabanque_engine_category_count_default_version"
 _AGENT_MESSAGE_TEMPLATE_VERSION_KEY = (
     "vabanque_engine_agent_message_template_version"
@@ -81,8 +124,83 @@ _MODEL_CONTEXT_UPDATE_STATUS_KEY = (
 _MODEL_CONTEXT_HISTORY_ERROR_KEY = (
     "vabanque_engine_model_context_history_error"
 )
+_TYPE_ANSWER_SETTINGS_KEY_PREFIX = "vabanque_type_answers_generator_settings"
+_TYPE_ANSWER_SEND_PENDING_KEY = (
+    f"{_TYPE_ANSWER_GENERATOR_PREFIX}_send_message_pending"
+)
+_TYPE_ANSWER_CONTEXT_VALUE_KEY = (
+    f"{_TYPE_ANSWER_SETTINGS_KEY_PREFIX}_model_context_value"
+)
+_TYPE_ANSWER_CONTEXT_RESTORE_PENDING_KEY = (
+    "vabanque_engine_type_answer_model_context_restore_pending"
+)
+_TYPE_ANSWER_CONTEXT_UPDATE_STATUS_KEY = (
+    "vabanque_engine_type_answer_model_context_update_status"
+)
+_TYPE_ANSWER_CONTEXT_HISTORY_ERROR_KEY = (
+    "vabanque_engine_type_answer_model_context_history_error"
+)
+_TYPE_ANSWER_DEFAULT_CONTEXT_KEY = (
+    "vabanque_engine_type_answer_default_model_context"
+)
+_TYPE_ANSWER_CONTEXT_INITIALIZED_KEY = (
+    "vabanque_engine_type_answer_context_initialized"
+)
+_TYPE_ANSWER_INSTRUCTIONS_INITIALIZED_KEY = (
+    "vabanque_engine_type_answer_instructions_initialized"
+)
+_CATEGORY_TWEAKER_PREFIX = "vabanque_category_tweaker"
+_CATEGORY_TWEAKER_SETTINGS_KEY_PREFIX = (
+    "vabanque_category_tweaker_settings"
+)
+_CATEGORY_TWEAKER_INPUT_CATEGORY_CONTEXT_KEY = (
+    "vabanque_engine_category_tweaker_input_category_context"
+)
+_CATEGORY_TWEAKER_FINAL_CATEGORY_CONTEXT_KEY = (
+    "vabanque_engine_category_tweaker_final_category_context"
+)
+_CATEGORY_TO_TWISTER_SENT_KEY = (
+    "vabanque_engine_category_to_twister_sent"
+)
+_TWISTED_CATEGORY_TO_QUESTION_GENERATOR_SENT_KEY = (
+    "vabanque_engine_twisted_category_to_question_generator_sent"
+)
+_CATEGORY_TO_TYPE_ANSWER_GENERATOR_SENT_KEY = (
+    "vabanque_engine_category_to_type_answer_generator_sent"
+)
+_CATEGORY_TWEAKER_GENERATOR_GUIDANCE_KEY = (
+    "vabanque_engine_category_tweaker_generator_guidance"
+)
+_CATEGORY_TWEAKER_RESPONSE_KEY = (
+    "vabanque_engine_category_tweaker_response"
+)
+_CATEGORY_TWEAKER_OUTCOME_KEY = "vabanque_engine_category_tweaker_outcome"
+_CATEGORY_TWEAKER_ERROR_KEY = "vabanque_engine_category_tweaker_error"
+_CATEGORY_TWEAKER_PROBABILITY_KEY = (
+    "vabanque_engine_category_tweaker_probability"
+)
+_CATEGORY_TWEAKER_SEND_PENDING_KEY = (
+    f"{_CATEGORY_TWEAKER_PREFIX}_send_message_pending"
+)
+_CATEGORY_TWEAKER_CONTEXT_VALUE_KEY = (
+    f"{_CATEGORY_TWEAKER_SETTINGS_KEY_PREFIX}_model_context_value"
+)
+_CATEGORY_TWEAKER_CONTEXT_RESTORE_PENDING_KEY = (
+    "vabanque_engine_category_tweaker_model_context_restore_pending"
+)
+_CATEGORY_TWEAKER_CONTEXT_UPDATE_STATUS_KEY = (
+    "vabanque_engine_category_tweaker_model_context_update_status"
+)
+_CATEGORY_TWEAKER_CONTEXT_HISTORY_ERROR_KEY = (
+    "vabanque_engine_category_tweaker_model_context_history_error"
+)
+_CATEGORY_TWEAKER_DEFAULT_CONTEXT_KEY = (
+    "vabanque_engine_category_tweaker_default_model_context"
+)
+_CATEGORY_TWEAKER_CONTEXT_INITIALIZED_KEY = (
+    "vabanque_engine_category_tweaker_context_initialized"
+)
 _DEFAULT_DESCEND_PROBABILITY = 0.5
-_UNRESTRICTED_ANSWER_TYPE = "dowolny typ odpowiedzi"
 
 
 def render() -> None:
@@ -187,13 +305,13 @@ def render() -> None:
             int(st.session_state[_COUNT_KEY]),
         )
         st.session_state.pop(_CATEGORY_TO_PROVIDE_KEY, None)
+        _reset_category_tweaker_stage()
+        _reset_answer_type_stage()
 
     generated_categories = st.session_state.get(_RESULTS_KEY, ())
     if generated_categories:
         _render_generated_categories(
             generated_categories,
-            domains,
-            load_answer_types_by_category(),
         )
 
     with st.expander("Phase 2 Generation", expanded=False):
@@ -214,39 +332,46 @@ def render() -> None:
         )
         _render_question_type_weights(question_types)
 
-    _initialise_question_generation_defaults()
-    st.caption(
-        "OpenAI settings, model context, and chatbot instructions are shared "
-        "by all five agents."
-    )
-    (
-        model,
-        max_output_tokens,
-        reasoning_effort,
-        verbosity,
-        instructions,
-        context_message,
-        _,
-    ) = render_openai_settings(
-        key_prefix=_COMMON_SETTINGS_KEY_PREFIX,
-        default_instructions="",
-        default_context=DEFAULT_QUESTION_GENERATION_CONTEXT,
-        render_chat=lambda _: None,
-        default_max_output_tokens=1000,
-        context_instructions_stacked=True,
-        on_model_context_change=_remember_model_context,
-        on_update_model_context=_update_model_context_version,
-    )
-    _render_model_context_update_status()
-    shared_settings = OpenAIChatSettings(
-        model=model,
-        max_output_tokens=max_output_tokens,
-        reasoning_effort=reasoning_effort,
-        verbosity=verbosity,
-        instructions=instructions,
-        context_message=context_message,
-    )
-    _render_question_generation_engines(shared_settings)
+    _render_category_tweaker()
+    _render_type_answer_generator()
+
+    with st.expander(
+        "Question Generator GPT",
+        expanded=_has_question_agent_conversation(),
+    ):
+        _initialise_question_generation_defaults()
+        st.caption(
+            "OpenAI settings, model context, and chatbot instructions are "
+            "shared by all five question-generation agents."
+        )
+        (
+            model,
+            max_output_tokens,
+            reasoning_effort,
+            verbosity,
+            instructions,
+            context_message,
+            _,
+        ) = render_openai_settings(
+            key_prefix=_COMMON_SETTINGS_KEY_PREFIX,
+            default_instructions="",
+            default_context=DEFAULT_QUESTION_GENERATION_CONTEXT,
+            render_chat=lambda _: None,
+            default_max_output_tokens=1000,
+            context_instructions_stacked=True,
+            on_model_context_change=_remember_model_context,
+            on_update_model_context=_update_model_context_version,
+        )
+        _render_model_context_update_status()
+        question_generation_settings = OpenAIChatSettings(
+            model=model,
+            max_output_tokens=max_output_tokens,
+            reasoning_effort=reasoning_effort,
+            verbosity=verbosity,
+            instructions=instructions,
+            context_message=context_message,
+        )
+        _render_question_generation_engines(question_generation_settings)
 
 
 def _render_question_generation_engines(
@@ -260,6 +385,7 @@ def _render_question_generation_engines(
             if question_number == 1
             else f"vabanque_question_{question_number}_of_5_prompts.json"
         )
+        history_path = PROJECT_DIR / ".data" / history_filename
         with column:
             render_free_chat(
                 title=f"Question {question_number}/5",
@@ -267,10 +393,18 @@ def _render_question_generation_engines(
                 default_prompt=_agent_message_for_question(question_number),
                 default_context="",
                 default_instructions="",
-                history_path=PROJECT_DIR / ".data" / history_filename,
+                history_path=history_path,
                 history_title=f"Question {question_number}/5",
                 settings=settings,
                 compact_title=True,
+                clear_conversation_label=(
+                    "Clear conversation and questions history"
+                ),
+                on_clear_conversation=partial(
+                    _clear_question_agent_history,
+                    question_number,
+                    history_path,
+                ),
                 on_send_to_next=(
                     partial(_send_questions_to_next_bot, question_number)
                     if question_number < len(AGENT_MESSAGE_TEMPLATES)
@@ -278,7 +412,21 @@ def _render_question_generation_engines(
                 ),
             )
             if question_number == len(question_columns):
-                _render_model_context_versions()
+                _render_model_context_versions(
+                    expander_title="Questions Generator Context Versions",
+                    history_key_prefix=(
+                        "vabanque_questions_generator_model_context_version"
+                    ),
+                )
+
+
+def _has_question_agent_conversation() -> bool:
+    return any(
+        st.session_state.get(
+            f"{_question_key_prefix(question_number)}_messages"
+        )
+        for question_number in range(1, len(AGENT_MESSAGE_TEMPLATES) + 1)
+    )
 
 
 def _initialise_question_generation_defaults() -> None:
@@ -302,7 +450,7 @@ def _initialise_question_generation_defaults() -> None:
         _COMMON_CONTEXT_DEFAULT_VERSION_KEY,
         0,
     )
-    if context_version < 5:
+    if context_version < 7:
         if not existing_context.strip():
             existing_context = DEFAULT_QUESTION_GENERATION_CONTEXT
             st.session_state[context_key] = existing_context
@@ -318,6 +466,15 @@ def _initialise_question_generation_defaults() -> None:
                 additions.append(PREVIOUS_QUESTIONS_CONTEXT_REMINDER)
             if ANSWER_TYPE_CONTEXT_UPDATE not in existing_context:
                 additions.append(ANSWER_TYPE_CONTEXT_UPDATE)
+            if (
+                "Dodatkowa zasada i zakazy twistu kategorii"
+                not in existing_context
+            ):
+                additions.append(CATEGORY_TWIST_CONTEXT_UPDATE)
+            if "Forma i długość wskazówki" not in existing_context:
+                additions.append(
+                    QUESTION_GENERATION_CLUE_STYLE_CONTEXT_UPDATE
+                )
             if additions:
                 existing_context = (
                     f"{existing_context.rstrip()}\n\n"
@@ -326,7 +483,7 @@ def _initialise_question_generation_defaults() -> None:
                 st.session_state[context_key] = existing_context
         if _MODEL_CONTEXT_VALUE_KEY in st.session_state:
             st.session_state[_MODEL_CONTEXT_VALUE_KEY] = existing_context
-        st.session_state[_COMMON_CONTEXT_DEFAULT_VERSION_KEY] = 5
+        st.session_state[_COMMON_CONTEXT_DEFAULT_VERSION_KEY] = 7
 
     if _MODEL_CONTEXT_VALUE_KEY not in st.session_state:
         try:
@@ -359,7 +516,7 @@ def _initialise_question_generation_defaults() -> None:
             _MODEL_CONTEXT_VALUE_KEY
         ]
 
-    if st.session_state.get(_AGENT_MESSAGE_TEMPLATE_VERSION_KEY) != 3:
+    if st.session_state.get(_AGENT_MESSAGE_TEMPLATE_VERSION_KEY) != 4:
         for question_number in range(1, len(AGENT_MESSAGE_TEMPLATES) + 1):
             draft_key = f"{_question_key_prefix(question_number)}_input_draft"
             existing_draft = st.session_state.get(draft_key)
@@ -393,9 +550,10 @@ def _initialise_question_generation_defaults() -> None:
                             + _previous_questions_text(question_number),
                         )
                         updated_draft = "\n".join(draft_lines)
-                updated_draft = _ensure_type_of_answer_field(updated_draft)
+                if "Dodatkowa zasada:" not in updated_draft:
+                    updated_draft = _ensure_type_of_answer_field(updated_draft)
                 st.session_state[draft_key] = updated_draft
-        st.session_state[_AGENT_MESSAGE_TEMPLATE_VERSION_KEY] = 3
+        st.session_state[_AGENT_MESSAGE_TEMPLATE_VERSION_KEY] = 4
 
 
 def _remember_model_context() -> None:
@@ -406,7 +564,298 @@ def _remember_model_context() -> None:
     )
 
 
-def _update_model_context_version(content: str) -> None:
+def _initialise_category_tweaker_model_context() -> None:
+    context_key = f"{_CATEGORY_TWEAKER_SETTINGS_KEY_PREFIX}_model_context"
+    context_was_present = context_key in st.session_state
+    existing_context = st.session_state.get(context_key, "")
+    if not isinstance(existing_context, str):
+        existing_context = ""
+
+    pending_context = st.session_state.pop(
+        _CATEGORY_TWEAKER_CONTEXT_RESTORE_PENDING_KEY,
+        None,
+    )
+    try:
+        history = load_model_context_history(
+            CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH
+        )
+        if not history.versions:
+            raise ValueError("No Category Tweaker Model Context versions are saved.")
+        default_context = next(
+            (
+                version.content
+                for version in history.versions
+                if version.content.strip()
+            ),
+            history.versions[0].content,
+        )
+        st.session_state[_CATEGORY_TWEAKER_DEFAULT_CONTEXT_KEY] = (
+            default_context
+        )
+
+        if pending_context is not None:
+            active_context = pending_context
+            st.session_state[
+                f"{_CATEGORY_TWEAKER_SETTINGS_KEY_PREFIX}_context_expanded"
+            ] = True
+            st.session_state[_CATEGORY_TWEAKER_CONTEXT_INITIALIZED_KEY] = True
+        elif not st.session_state.get(
+            _CATEGORY_TWEAKER_CONTEXT_INITIALIZED_KEY
+        ):
+            active_context = history.versions[-1].content
+            st.session_state[_CATEGORY_TWEAKER_CONTEXT_INITIALIZED_KEY] = True
+        elif not context_was_present:
+            active_context = st.session_state.get(
+                _CATEGORY_TWEAKER_CONTEXT_VALUE_KEY,
+                history.versions[-1].content,
+            )
+        elif _CATEGORY_TWEAKER_CONTEXT_VALUE_KEY not in st.session_state:
+            active_context = existing_context
+            if active_context != history.versions[-1].content:
+                add_model_context_version(
+                    active_context,
+                    CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH,
+                )
+        else:
+            active_context = st.session_state[
+                _CATEGORY_TWEAKER_CONTEXT_VALUE_KEY
+            ]
+
+        st.session_state[context_key] = active_context
+        st.session_state[_CATEGORY_TWEAKER_CONTEXT_VALUE_KEY] = active_context
+        st.session_state.pop(
+            _CATEGORY_TWEAKER_CONTEXT_HISTORY_ERROR_KEY,
+            None,
+        )
+    except (OSError, ValueError) as error:
+        st.session_state[_CATEGORY_TWEAKER_CONTEXT_HISTORY_ERROR_KEY] = str(
+            error
+        )
+        st.session_state.setdefault(context_key, existing_context)
+        st.session_state.setdefault(
+            _CATEGORY_TWEAKER_CONTEXT_VALUE_KEY,
+            existing_context,
+        )
+        st.session_state.setdefault(
+            _CATEGORY_TWEAKER_DEFAULT_CONTEXT_KEY,
+            existing_context,
+        )
+
+
+def _initialise_type_answer_model_context() -> None:
+    context_key = f"{_TYPE_ANSWER_SETTINGS_KEY_PREFIX}_model_context"
+    context_was_present = context_key in st.session_state
+    existing_context = st.session_state.get(context_key, "")
+    if not isinstance(existing_context, str):
+        existing_context = ""
+    instructions_key = f"{_TYPE_ANSWER_SETTINGS_KEY_PREFIX}_instructions"
+    if not st.session_state.get(_TYPE_ANSWER_INSTRUCTIONS_INITIALIZED_KEY):
+        st.session_state[instructions_key] = ""
+        st.session_state[_TYPE_ANSWER_INSTRUCTIONS_INITIALIZED_KEY] = True
+
+    pending_context = st.session_state.pop(
+        _TYPE_ANSWER_CONTEXT_RESTORE_PENDING_KEY,
+        None,
+    )
+    try:
+        history = load_model_context_history(
+            TYPE_ANSWER_MODEL_CONTEXT_HISTORY_PATH
+        )
+        if not history.versions:
+            raise ValueError(
+                "No Type of Answers Model Context versions are saved."
+            )
+        default_context = next(
+            (
+                version.content
+                for version in history.versions
+                if version.content.strip()
+            ),
+            history.versions[0].content,
+        )
+        st.session_state[_TYPE_ANSWER_DEFAULT_CONTEXT_KEY] = default_context
+
+        if pending_context is not None:
+            active_context = pending_context
+            st.session_state[
+                f"{_TYPE_ANSWER_SETTINGS_KEY_PREFIX}_context_expanded"
+            ] = True
+            st.session_state[_TYPE_ANSWER_CONTEXT_INITIALIZED_KEY] = True
+        elif not st.session_state.get(_TYPE_ANSWER_CONTEXT_INITIALIZED_KEY):
+            active_context = history.versions[-1].content
+            st.session_state[_TYPE_ANSWER_CONTEXT_INITIALIZED_KEY] = True
+        elif not context_was_present:
+            active_context = st.session_state.get(
+                _TYPE_ANSWER_CONTEXT_VALUE_KEY,
+                history.versions[-1].content,
+            )
+        elif _TYPE_ANSWER_CONTEXT_VALUE_KEY not in st.session_state:
+            active_context = existing_context
+            if active_context != history.versions[-1].content:
+                add_model_context_version(
+                    active_context,
+                    TYPE_ANSWER_MODEL_CONTEXT_HISTORY_PATH,
+                )
+        else:
+            active_context = st.session_state[_TYPE_ANSWER_CONTEXT_VALUE_KEY]
+
+        st.session_state[context_key] = active_context
+        st.session_state[_TYPE_ANSWER_CONTEXT_VALUE_KEY] = active_context
+        st.session_state.pop(_TYPE_ANSWER_CONTEXT_HISTORY_ERROR_KEY, None)
+    except (OSError, ValueError) as error:
+        st.session_state[_TYPE_ANSWER_CONTEXT_HISTORY_ERROR_KEY] = str(error)
+        st.session_state.setdefault(context_key, existing_context)
+        st.session_state.setdefault(_TYPE_ANSWER_CONTEXT_VALUE_KEY, existing_context)
+        st.session_state.setdefault(_TYPE_ANSWER_DEFAULT_CONTEXT_KEY, existing_context)
+
+
+def _remember_type_answer_model_context() -> None:
+    context_key = f"{_TYPE_ANSWER_SETTINGS_KEY_PREFIX}_model_context"
+    st.session_state[_TYPE_ANSWER_CONTEXT_VALUE_KEY] = st.session_state.get(
+        context_key,
+        "",
+    )
+
+
+def _remember_category_tweaker_model_context() -> None:
+    context_key = f"{_CATEGORY_TWEAKER_SETTINGS_KEY_PREFIX}_model_context"
+    st.session_state[_CATEGORY_TWEAKER_CONTEXT_VALUE_KEY] = (
+        st.session_state.get(context_key, "")
+    )
+
+
+def _update_category_tweaker_model_context_version() -> None:
+    content = st.session_state.get(
+        f"{_CATEGORY_TWEAKER_SETTINGS_KEY_PREFIX}_model_context"
+    )
+    if not isinstance(content, str):
+        st.session_state[_CATEGORY_TWEAKER_CONTEXT_UPDATE_STATUS_KEY] = (
+            "error",
+            "Could not save Category Tweaker Model Context: invalid text.",
+        )
+        return
+    try:
+        version, was_created = add_model_context_version(
+            content,
+            CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH,
+        )
+    except (OSError, ValueError) as error:
+        st.session_state[_CATEGORY_TWEAKER_CONTEXT_UPDATE_STATUS_KEY] = (
+            "error",
+            f"Could not save Category Tweaker Model Context version: {error}",
+        )
+        return
+
+    st.session_state[_CATEGORY_TWEAKER_CONTEXT_VALUE_KEY] = content
+    st.session_state.pop(_CATEGORY_TWEAKER_CONTEXT_HISTORY_ERROR_KEY, None)
+    if was_created:
+        message = f"Saved Category Tweaker Model Context version {version.version}."
+    else:
+        message = (
+            "This Category Tweaker Model Context is already saved as "
+            f"version {version.version}."
+        )
+    st.session_state[_CATEGORY_TWEAKER_CONTEXT_UPDATE_STATUS_KEY] = (
+        "success",
+        message,
+    )
+
+
+def _render_category_tweaker_model_context_update_status() -> None:
+    history_error = st.session_state.get(
+        _CATEGORY_TWEAKER_CONTEXT_HISTORY_ERROR_KEY
+    )
+    if history_error:
+        st.error(
+            "Could not load Category Tweaker Model Context version history: "
+            f"{history_error}"
+        )
+
+    status = st.session_state.pop(
+        _CATEGORY_TWEAKER_CONTEXT_UPDATE_STATUS_KEY,
+        None,
+    )
+    if status is None:
+        return
+    status_type, message = status
+    if status_type == "error":
+        st.error(message)
+    else:
+        st.success(message)
+
+
+def _update_type_answer_model_context_version() -> None:
+    content = st.session_state.get(
+        f"{_TYPE_ANSWER_SETTINGS_KEY_PREFIX}_model_context"
+    )
+    if not isinstance(content, str):
+        st.session_state[_TYPE_ANSWER_CONTEXT_UPDATE_STATUS_KEY] = (
+            "error",
+            "Could not save Type of Answers Model Context: invalid text.",
+        )
+        return
+    try:
+        version, was_created = add_model_context_version(
+            content,
+            TYPE_ANSWER_MODEL_CONTEXT_HISTORY_PATH,
+        )
+    except (OSError, ValueError) as error:
+        st.session_state[_TYPE_ANSWER_CONTEXT_UPDATE_STATUS_KEY] = (
+            "error",
+            f"Could not save Type of Answers Model Context version: {error}",
+        )
+        return
+
+    st.session_state[_TYPE_ANSWER_CONTEXT_VALUE_KEY] = content
+    st.session_state.pop(_TYPE_ANSWER_CONTEXT_HISTORY_ERROR_KEY, None)
+    if was_created:
+        message = (
+            f"Saved Type of Answers Model Context version {version.version}."
+        )
+    else:
+        message = (
+            "This Type of Answers Model Context is already saved as "
+            f"version {version.version}."
+        )
+    st.session_state[_TYPE_ANSWER_CONTEXT_UPDATE_STATUS_KEY] = (
+        "success",
+        message,
+    )
+
+
+def _render_type_answer_model_context_update_status() -> None:
+    history_error = st.session_state.get(
+        _TYPE_ANSWER_CONTEXT_HISTORY_ERROR_KEY
+    )
+    if history_error:
+        st.error(
+            "Could not load Type of Answers Model Context version history: "
+            f"{history_error}"
+        )
+
+    status = st.session_state.pop(
+        _TYPE_ANSWER_CONTEXT_UPDATE_STATUS_KEY,
+        None,
+    )
+    if status is None:
+        return
+    status_type, message = status
+    if status_type == "error":
+        st.error(message)
+    else:
+        st.success(message)
+
+
+def _update_model_context_version() -> None:
+    content = st.session_state.get(
+        f"{_COMMON_SETTINGS_KEY_PREFIX}_model_context"
+    )
+    if not isinstance(content, str):
+        st.session_state[_MODEL_CONTEXT_UPDATE_STATUS_KEY] = (
+            "error",
+            "Could not save Model Context: invalid text.",
+        )
+        return
     try:
         version, was_created = add_model_context_version(content)
     except (OSError, ValueError) as error:
@@ -446,10 +895,18 @@ def _render_model_context_update_status() -> None:
         st.success(message)
 
 
-def _render_model_context_versions() -> None:
-    with st.sidebar.expander("Model Context versions", expanded=False):
+def _render_model_context_versions(
+    *,
+    history_path: Path = MODEL_CONTEXT_HISTORY_PATH,
+    expander_title: str = "Model Context versions",
+    history_key_prefix: str = "vabanque_model_context_version",
+    restore_key_prefix: str = "vabanque_restore_model_context_version",
+    restore_pending_key: str = _MODEL_CONTEXT_RESTORE_PENDING_KEY,
+    context_name: str = "shared question-generation context",
+) -> None:
+    with st.sidebar.expander(expander_title, expanded=False):
         try:
-            history = load_model_context_history()
+            history = load_model_context_history(history_path)
         except (OSError, ValueError) as error:
             st.error(f"Could not load Model Context versions: {error}")
             return
@@ -462,37 +919,52 @@ def _render_model_context_versions() -> None:
             saved_at = version.updated_at[:19].replace("T", " ")
             if st.button(
                 f"Version {version.version} · {saved_at} UTC",
-                key=f"vabanque_model_context_version_{version.version}",
+                key=f"{history_key_prefix}_{version.version}",
                 use_container_width=True,
             ):
-                _show_model_context_version(version)
+                _show_model_context_version(
+                    version,
+                    context_name,
+                    restore_pending_key,
+                    history_key_prefix,
+                    restore_key_prefix,
+                )
 
 
 @st.dialog("Model Context version", width="large")
-def _show_model_context_version(version: ModelContextVersion) -> None:
+def _show_model_context_version(
+    version: ModelContextVersion,
+    context_name: str,
+    restore_pending_key: str,
+    history_key_prefix: str,
+    restore_key_prefix: str,
+) -> None:
     st.caption(f"Version {version.version} · {version.updated_at} UTC")
     st.text_area(
         "Saved Model Context",
         value=version.content,
         height=400,
         disabled=True,
-        key=f"vabanque_model_context_version_content_{version.version}",
+        key=f"{history_key_prefix}_content_{version.version}",
     )
     st.caption(
-        "Restore this version to the shared context, then select "
-        "“Update model Context” to save it as the current version."
+        f"Restore this version to the {context_name} Model Context, then "
+        "select “Update model Context” to save it as the current version."
     )
     st.button(
         "Restore this version",
-        key=f"vabanque_restore_model_context_version_{version.version}",
+        key=f"{restore_key_prefix}_{version.version}",
         on_click=_queue_model_context_restore,
-        args=(version.content,),
+        args=(version.content, restore_pending_key),
         use_container_width=True,
     )
 
 
-def _queue_model_context_restore(content: str) -> None:
-    st.session_state[_MODEL_CONTEXT_RESTORE_PENDING_KEY] = content
+def _queue_model_context_restore(
+    content: str,
+    restore_pending_key: str = _MODEL_CONTEXT_RESTORE_PENDING_KEY,
+) -> None:
+    st.session_state[restore_pending_key] = content
 
 
 def _question_key_prefix(question_number: int) -> str:
@@ -514,12 +986,29 @@ def _agent_message_for_question(question_number: int) -> str:
             PREVIOUS_QUESTIONS_PLACEHOLDER,
             _previous_questions_text(question_number),
         )
-    answer_types = st.session_state.get(_PROVIDED_ANSWER_TYPES_KEY, ())
-    if len(answer_types) >= question_number:
-        template = template.replace(
-            TYPE_OF_ANSWER_PLACEHOLDER,
-            answer_types[question_number - 1],
+    twist_guidance = st.session_state.get(
+        _PROVIDED_CATEGORY_TWIST_CONTEXT_KEY
+    )
+    if isinstance(twist_guidance, dict):
+        twist_constraints = (
+            f"Dodatkowa zasada: {twist_guidance['zasada']}\n"
+            "Zakazy: "
+            + json.dumps(
+                twist_guidance["zakazy"],
+                ensure_ascii=False,
+            )
         )
+        template = template.replace(
+            f"Typ Odpowiedzi: {TYPE_OF_ANSWER_PLACEHOLDER}",
+            twist_constraints,
+        )
+    else:
+        answer_types = st.session_state.get(_PROVIDED_ANSWER_TYPES_KEY, ())
+        if len(answer_types) >= question_number:
+            template = template.replace(
+                TYPE_OF_ANSWER_PLACEHOLDER,
+                answer_types[question_number - 1],
+            )
     return template
 
 
@@ -544,15 +1033,76 @@ def _previous_questions_text(question_number: int) -> str:
     return json.dumps(previous_questions, ensure_ascii=False, indent=2)
 
 
-def _provide_category_to_agents(
+def _send_twisted_category_to_question_generators(
     category_context: tuple[str, str],
-    answer_type_options: tuple[str, ...],
 ) -> None:
-    generated_category = category_context[0]
-    answer_types = _select_answer_types(answer_type_options)
-    st.session_state[_PROVIDED_CATEGORY_KEY] = generated_category
+    twist_guidance = st.session_state.get(
+        _CATEGORY_TWEAKER_GENERATOR_GUIDANCE_KEY
+    )
+    if (
+        not isinstance(category_context, tuple)
+        or len(category_context) != 2
+        or not isinstance(twist_guidance, dict)
+    ):
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            "A successful category twist is required before sending it to "
+            "the Question Generator GPT."
+        )
+        return
+
+    _reset_answer_type_stage()
+    st.session_state[_PROVIDED_CATEGORY_KEY] = category_context[0]
     st.session_state[_PROVIDED_CATEGORY_CONTEXT_KEY] = category_context
-    st.session_state[_PROVIDED_ANSWER_TYPES_KEY] = answer_types
+    st.session_state[_PROVIDED_CATEGORY_TWIST_CONTEXT_KEY] = twist_guidance
+    for question_number in range(1, len(AGENT_MESSAGE_TEMPLATES) + 1):
+        draft_key = f"{_question_key_prefix(question_number)}_input_draft"
+        st.session_state[draft_key] = _agent_message_for_question(
+            question_number
+        )
+    st.session_state[
+        _TWISTED_CATEGORY_TO_QUESTION_GENERATOR_SENT_KEY
+    ] = True
+
+
+def _send_category_to_type_answer_generator(
+    category_context: tuple[str, str],
+) -> None:
+    _reset_answer_type_stage()
+    st.session_state[_TYPE_ANSWER_CATEGORY_CONTEXT_KEY] = category_context
+    st.session_state[
+        f"{_TYPE_ANSWER_GENERATOR_PREFIX}_input_draft"
+    ] = _type_answer_generation_prompt(category_context[0])
+    st.session_state[_CATEGORY_TO_TYPE_ANSWER_GENERATOR_SENT_KEY] = True
+
+
+def _reset_answer_type_stage() -> None:
+    for key in (
+        _TYPE_ANSWER_CATEGORY_CONTEXT_KEY,
+        _PROVIDED_CATEGORY_KEY,
+        _PROVIDED_CATEGORY_CONTEXT_KEY,
+        _PROVIDED_CATEGORY_TWIST_CONTEXT_KEY,
+        _PROVIDED_ANSWER_TYPES_KEY,
+        _DRAWN_ANSWER_TYPES_KEY,
+        _DRAWN_ANSWER_TYPE_GROUPS_KEY,
+        _DRAWN_ANSWER_TYPE_DRAWS_KEY,
+        _TYPE_ANSWER_GENERATED_RESPONSE_KEY,
+        _PROVIDED_ANSWER_TYPE_GROUPS_KEY,
+        _PROVIDED_ANSWER_TYPE_DRAWS_KEY,
+        _TYPE_ANSWER_GENERATOR_ERROR_KEY,
+        _TYPE_ANSWER_ASSIGNMENT_STATUS_KEY,
+        _CATEGORY_TO_TYPE_ANSWER_GENERATOR_SENT_KEY,
+    ):
+        st.session_state.pop(key, None)
+    st.session_state[f"{_TYPE_ANSWER_GENERATOR_PREFIX}_messages"] = []
+    st.session_state.pop(_TYPE_ANSWER_SEND_PENDING_KEY, None)
+    st.session_state.pop(
+        f"{_TYPE_ANSWER_GENERATOR_PREFIX}_input_draft",
+        None,
+    )
+    st.session_state.pop(
+        f"{_TYPE_ANSWER_GENERATOR_PREFIX}_reset_prompt_pending",
+        None,
+    )
     for question_number in range(1, len(AGENT_MESSAGE_TEMPLATES) + 1):
         draft_key = f"{_question_key_prefix(question_number)}_input_draft"
         st.session_state[draft_key] = _agent_message_for_question(
@@ -560,94 +1110,633 @@ def _provide_category_to_agents(
         )
 
 
-def _select_answer_types(
-    answer_type_options: tuple[str, ...],
-    *,
-    rng: Random | None = None,
-) -> tuple[str, ...]:
-    if not answer_type_options:
-        return tuple(
-            _UNRESTRICTED_ANSWER_TYPE
-            for _ in AGENT_MESSAGE_TEMPLATES
-        )
-
-    random_source = rng if rng is not None else Random()
-    return tuple(
-        random_source.choices(
-            answer_type_options,
-            k=len(AGENT_MESSAGE_TEMPLATES),
-        )
+def _reset_category_tweaker_stage() -> None:
+    _clear_category_tweaker_result()
+    st.session_state.pop(_CATEGORY_TO_TWISTER_SENT_KEY, None)
+    st.session_state.pop(
+        _TWISTED_CATEGORY_TO_QUESTION_GENERATOR_SENT_KEY,
+        None,
+    )
+    st.session_state.pop(_CATEGORY_TWEAKER_INPUT_CATEGORY_CONTEXT_KEY, None)
+    st.session_state[f"{_CATEGORY_TWEAKER_PREFIX}_messages"] = []
+    st.session_state.pop(_CATEGORY_TWEAKER_SEND_PENDING_KEY, None)
+    st.session_state.pop(f"{_CATEGORY_TWEAKER_PREFIX}_input_draft", None)
+    st.session_state.pop(
+        f"{_CATEGORY_TWEAKER_PREFIX}_reset_prompt_pending",
+        None,
     )
 
 
-def _answer_type_options_for_category(
+def _type_answer_generation_prompt(
+    generated_category: str | None,
+) -> str:
+    category_value = (
+        generated_category
+        if generated_category is not None
+        else GENERATED_CATEGORY_PLACEHOLDER
+    )
+    return TYPE_ANSWER_GENERATION_PROMPT_TEMPLATE.replace(
+        GENERATED_CATEGORY_PLACEHOLDER,
+        category_value,
+    )
+
+
+def _category_tweaker_prompt(
+    category_context: tuple[str, str] | None,
+) -> str:
+    if category_context is None:
+        return GENERATED_CATEGORY_PLACEHOLDER
+    return category_context[0]
+
+
+def _send_category_to_category_tweaker(
     category_context: tuple[str, str],
-    domains: tuple[Domain, ...],
-    answer_types_by_category: Mapping[str, tuple[str, ...]],
-) -> tuple[str, ...]:
-    generated_category, level1_category = category_context
-    domains_by_id = {domain.domain_id: domain for domain in domains}
-    level1_ids = {
-        domain.domain_id
-        for domain in domains
-        if (
-            domain.hierarchy_level == 1
-            and domain.domain_name == level1_category
-        )
-    }
-    if not level1_ids:
-        return ()
-
-    def level1_id(domain: Domain) -> str:
-        current = domain
-        while current.parent_domain_id is not None:
-            current = domains_by_id[current.parent_domain_id]
-        return current.domain_id
-
-    matching_domains = tuple(
-        domain
-        for domain in domains
-        if (
-            domain.domain_name == generated_category
-            and level1_id(domain) in level1_ids
-        )
+) -> None:
+    _reset_category_tweaker_stage()
+    _reset_answer_type_stage()
+    st.session_state[_CATEGORY_TWEAKER_INPUT_CATEGORY_CONTEXT_KEY] = (
+        category_context
     )
-    category_options = answer_types_by_category.get(generated_category)
-    if category_options and matching_domains:
-        return category_options
+    st.session_state[
+        f"{_CATEGORY_TWEAKER_PREFIX}_input_draft"
+    ] = category_context[0]
+    st.session_state[_CATEGORY_TO_TWISTER_SENT_KEY] = True
 
-    level1_options = answer_types_by_category.get(level1_category)
-    if level1_options:
-        return level1_options
 
-    for domain in matching_domains:
-        current = domain
-        while True:
-            category_options = answer_types_by_category.get(
-                current.domain_name
-            )
-            if category_options:
-                return category_options
-            if current.parent_domain_id is None:
-                break
-            current = domains_by_id[current.parent_domain_id]
-
-    root_options = tuple(
-        dict.fromkeys(
-            answer_type
-            for domain in domains
-            if level1_id(domain) in level1_ids
-            for answer_type in answer_types_by_category.get(
-                domain.domain_name,
-                (),
-            )
-        )
+def _render_category_tweaker() -> None:
+    category_context = st.session_state.get(
+        _CATEGORY_TWEAKER_INPUT_CATEGORY_CONTEXT_KEY
     )
-    return root_options
+    _initialise_category_tweaker_model_context()
+    with st.expander("Category Tweaker", expanded=False):
+        st.slider(
+            "Probability of applying a category twist",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.5,
+            step=0.01,
+            format="%.2f",
+            key=_CATEGORY_TWEAKER_PROBABILITY_KEY,
+            help=(
+                "At 0, keep the original category; at 1, always request a "
+                "twist from the GPT."
+            ),
+        )
+        if category_context is None:
+            st.caption(
+                "The generated category will be available after you send it "
+                "to the twister."
+            )
+        else:
+            st.caption(f"Category to evaluate: {category_context[0]}")
+
+        (
+            model,
+            max_output_tokens,
+            reasoning_effort,
+            verbosity,
+            instructions,
+            context_message,
+            _,
+        ) = render_openai_settings(
+            key_prefix=_CATEGORY_TWEAKER_SETTINGS_KEY_PREFIX,
+            default_instructions="",
+            default_context=st.session_state[
+                _CATEGORY_TWEAKER_DEFAULT_CONTEXT_KEY
+            ],
+            render_chat=lambda _: None,
+            default_max_output_tokens=1000,
+            context_instructions_stacked=True,
+            on_model_context_change=_remember_category_tweaker_model_context,
+            on_update_model_context=(
+                _update_category_tweaker_model_context_version
+            ),
+        )
+        _render_category_tweaker_model_context_update_status()
+        settings = OpenAIChatSettings(
+            model=model,
+            max_output_tokens=max_output_tokens,
+            reasoning_effort=reasoning_effort,
+            verbosity=verbosity,
+            instructions=instructions,
+            context_message=context_message,
+        )
+        render_free_chat(
+            title="Category Tweaker",
+            key_prefix=_CATEGORY_TWEAKER_PREFIX,
+            default_prompt=_category_tweaker_prompt(category_context),
+            default_context="",
+            default_instructions="",
+            history_path=(
+                PROJECT_DIR
+                / ".data"
+                / "vabanque_category_tweaker_prompts.json"
+            ),
+            history_title="Category Tweaker",
+            settings=settings,
+            show_title=False,
+            show_send_button=False,
+            show_messages=False,
+            on_response=_apply_category_twist_response,
+            on_clear_conversation=_clear_category_tweaker_result,
+        )
+
+    st.button(
+        "Perform twist",
+        key="vabanque_engine_perform_category_twist",
+        type="primary",
+        on_click=_perform_category_twist,
+        disabled=category_context is None,
+    )
+    outcome = st.session_state.get(_CATEGORY_TWEAKER_OUTCOME_KEY)
+    final_category_context = st.session_state.get(
+        _CATEGORY_TWEAKER_FINAL_CATEGORY_CONTEXT_KEY
+    )
+    if outcome == "twisted":
+        response = st.session_state.get(_CATEGORY_TWEAKER_RESPONSE_KEY)
+        if response:
+            st.markdown("**Category Tweaker GPT response**")
+            st.code(response, language="json")
+        _render_conversation_token_summaries(_CATEGORY_TWEAKER_PREFIX)
+
+    error = st.session_state.pop(_CATEGORY_TWEAKER_ERROR_KEY, None)
+    if error:
+        st.error(error)
+    if outcome == "no_twist" and final_category_context is not None:
+        st.info("Twister was not performed.")
+        send_column, status_column = st.columns(2)
+        with send_column:
+            st.button(
+                "Send category to Type of Answers Generator GPT",
+                key="vabanque_engine_send_category_to_type_answers_generator",
+                type="primary",
+                on_click=_send_category_to_type_answer_generator,
+                args=(final_category_context,),
+            )
+        with status_column:
+            if st.session_state.get(
+                _CATEGORY_TO_TYPE_ANSWER_GENERATOR_SENT_KEY
+            ):
+                st.success("Sent successfully.")
+    elif outcome == "twisted" and final_category_context is not None:
+        st.success(
+            "Twist was performed. The new category is: "
+            f"{final_category_context[0]}"
+        )
+        send_column, status_column = st.columns(2)
+        with send_column:
+            st.button(
+                "Send category to Question Generator GPT",
+                key=(
+                    "vabanque_engine_send_twisted_category_to_question_"
+                    "generators"
+                ),
+                type="primary",
+                on_click=_send_twisted_category_to_question_generators,
+                args=(final_category_context,),
+            )
+        with status_column:
+            if st.session_state.get(
+                _TWISTED_CATEGORY_TO_QUESTION_GENERATOR_SENT_KEY
+            ):
+                st.success("Sent successfully.")
+
+    _render_model_context_versions(
+        history_path=CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH,
+        expander_title="Category Tweaker Context Versions",
+        history_key_prefix="vabanque_category_tweaker_model_context_version",
+        restore_key_prefix=(
+            "vabanque_restore_category_tweaker_model_context_version"
+        ),
+        restore_pending_key=_CATEGORY_TWEAKER_CONTEXT_RESTORE_PENDING_KEY,
+        context_name="Category Tweaker",
+    )
+
+
+def _perform_category_twist() -> None:
+    category_context = st.session_state.get(
+        _CATEGORY_TWEAKER_INPUT_CATEGORY_CONTEXT_KEY
+    )
+    if not isinstance(category_context, tuple) or len(category_context) != 2:
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            "Send a generated category to the Category Tweaker first."
+        )
+        return
+
+    probability = st.session_state.get(
+        _CATEGORY_TWEAKER_PROBABILITY_KEY,
+        0.5,
+    )
+    if (
+        isinstance(probability, bool)
+        or not isinstance(probability, (int, float))
+        or not 0 <= probability <= 1
+    ):
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            "Twist probability must be between 0 and 1."
+        )
+        return
+
+    _clear_category_tweaker_result()
+    twist_selected = random() < probability
+    if not twist_selected:
+        st.session_state[_CATEGORY_TWEAKER_FINAL_CATEGORY_CONTEXT_KEY] = (
+            category_context
+        )
+        st.session_state[_CATEGORY_TWEAKER_OUTCOME_KEY] = "no_twist"
+        return
+
+    st.session_state[_CATEGORY_TWEAKER_SEND_PENDING_KEY] = True
+
+
+def _apply_category_twist_response(content: str) -> None:
+    st.session_state[_CATEGORY_TWEAKER_RESPONSE_KEY] = content
+    category_context = st.session_state.get(
+        _CATEGORY_TWEAKER_INPUT_CATEGORY_CONTEXT_KEY
+    )
+    if not isinstance(category_context, tuple) or len(category_context) != 2:
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            "Send a generated category to the Category Tweaker first."
+        )
+        return
+
+    try:
+        payload = json.loads(content)
+    except json.JSONDecodeError as error:
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            f"The Category Tweaker response is not valid JSON: {error}"
+        )
+        return
+    if not isinstance(payload, dict):
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            "The Category Tweaker response must be a JSON object."
+        )
+        return
+
+    status = payload.get("status")
+    if status == "bez_twistu":
+        st.session_state[_CATEGORY_TWEAKER_GENERATOR_GUIDANCE_KEY] = None
+        st.session_state[_CATEGORY_TWEAKER_FINAL_CATEGORY_CONTEXT_KEY] = (
+            category_context
+        )
+        st.session_state[_CATEGORY_TWEAKER_OUTCOME_KEY] = "no_twist"
+        return
+    if status != "ok":
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            "Category Tweaker status must be 'ok' or 'bez_twistu'."
+        )
+        return
+
+    category = payload.get("kategoria")
+    guidance = payload.get("dla_generatora")
+    if not isinstance(category, str) or not category.strip():
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            "A successful twist must contain a non-empty kategoria."
+        )
+        return
+    if (
+        not isinstance(guidance, dict)
+        or not isinstance(guidance.get("zasada"), str)
+        or not guidance["zasada"].strip()
+        or not isinstance(guidance.get("zakazy"), list)
+        or any(
+            not isinstance(restriction, str) or not restriction.strip()
+            for restriction in guidance["zakazy"]
+        )
+    ):
+        st.session_state[_CATEGORY_TWEAKER_ERROR_KEY] = (
+            "A successful twist must contain dla_generatora.zasada and a "
+            "list of non-empty dla_generatora.zakazy."
+        )
+        return
+
+    st.session_state[_CATEGORY_TWEAKER_GENERATOR_GUIDANCE_KEY] = guidance
+    st.session_state[_CATEGORY_TWEAKER_FINAL_CATEGORY_CONTEXT_KEY] = (
+        category.strip(),
+        category_context[1],
+    )
+    st.session_state[_CATEGORY_TWEAKER_OUTCOME_KEY] = "twisted"
+
+
+def _clear_category_tweaker_result() -> None:
+    for key in (
+        _CATEGORY_TWEAKER_FINAL_CATEGORY_CONTEXT_KEY,
+        _CATEGORY_TWEAKER_GENERATOR_GUIDANCE_KEY,
+        _CATEGORY_TWEAKER_RESPONSE_KEY,
+        _CATEGORY_TWEAKER_OUTCOME_KEY,
+        _CATEGORY_TWEAKER_ERROR_KEY,
+    ):
+        st.session_state.pop(key, None)
+    st.session_state.pop(_CATEGORY_TWEAKER_SEND_PENDING_KEY, None)
+
+
+def _render_type_answer_generator() -> None:
+    category_context = st.session_state.get(
+        _TYPE_ANSWER_CATEGORY_CONTEXT_KEY
+    )
+    _initialise_type_answer_model_context()
+    with st.expander("Type of Answers Generator GPT", expanded=False):
+        if category_context is None:
+            st.caption(
+                "The category prompt will be filled after categories are "
+                "generated and sent to this GPT."
+            )
+        else:
+            st.caption(
+                f"Category: {category_context[0]}. "
+                "This GPT has its own context, instructions, and OpenAI settings."
+            )
+        (
+            model,
+            max_output_tokens,
+            reasoning_effort,
+            verbosity,
+            instructions,
+            context_message,
+            _,
+        ) = render_openai_settings(
+            key_prefix=_TYPE_ANSWER_SETTINGS_KEY_PREFIX,
+            default_instructions="",
+            default_context=st.session_state[
+                _TYPE_ANSWER_DEFAULT_CONTEXT_KEY
+            ],
+            render_chat=lambda _: None,
+            default_max_output_tokens=1000,
+            context_instructions_stacked=True,
+            on_model_context_change=_remember_type_answer_model_context,
+            on_update_model_context=_update_type_answer_model_context_version,
+        )
+        _render_type_answer_model_context_update_status()
+        settings = OpenAIChatSettings(
+            model=model,
+            max_output_tokens=max_output_tokens,
+            reasoning_effort=reasoning_effort,
+            verbosity=verbosity,
+            instructions=instructions,
+            context_message=context_message,
+        )
+        render_free_chat(
+            title="Type of Answers Generator GPT",
+            key_prefix=_TYPE_ANSWER_GENERATOR_PREFIX,
+            default_prompt=_type_answer_generation_prompt(
+                category_context[0] if category_context is not None else None
+            ),
+            default_context="",
+            default_instructions="",
+            history_path=(
+                PROJECT_DIR
+                / ".data"
+                / "vabanque_type_of_answers_generator_prompts.json"
+            ),
+            history_title="Type of Answers generator",
+            settings=settings,
+            show_title=False,
+            show_send_button=False,
+            show_messages=False,
+            on_response=_store_generated_answer_type_pool,
+            on_clear_conversation=_clear_drawn_answer_types,
+        )
+
+    st.button(
+        "Generate types of answers by GPT",
+        key="vabanque_engine_generate_types",
+        type="primary",
+        on_click=_request_type_answer_generation,
+        disabled=category_context is None,
+        help=(
+            "Send the category prompt to the Type of Answers GPT and generate "
+            "the answer-type groups."
+        ),
+    )
+    generated_response = st.session_state.get(
+        _TYPE_ANSWER_GENERATED_RESPONSE_KEY
+    )
+    if generated_response:
+        st.markdown("**Generated types of answers**")
+        st.code(generated_response, language="json")
+
+    _render_conversation_token_summaries(_TYPE_ANSWER_GENERATOR_PREFIX)
+
+    generated_groups = st.session_state.get(_DRAWN_ANSWER_TYPE_GROUPS_KEY)
+    if generated_response and generated_groups:
+        st.button(
+            "Draw 5 types of answers",
+            key="vabanque_engine_draw_types",
+            type="primary",
+            on_click=_draw_generated_answer_types,
+        )
+
+    _render_drawn_answer_types()
+
+    if st.session_state.get(_DRAWN_ANSWER_TYPE_DRAWS_KEY):
+        st.button(
+            "Send types to Question Generator GPT",
+            key="vabanque_engine_send_types_to_question_generators",
+            type="primary",
+            on_click=_send_drawn_types_to_question_generators,
+        )
+
+    _render_model_context_versions(
+        history_path=TYPE_ANSWER_MODEL_CONTEXT_HISTORY_PATH,
+        expander_title="Type of Answers Generator Context Versions",
+        history_key_prefix="vabanque_type_answer_model_context_version",
+        restore_key_prefix=(
+            "vabanque_restore_type_answer_model_context_version"
+        ),
+        restore_pending_key=_TYPE_ANSWER_CONTEXT_RESTORE_PENDING_KEY,
+        context_name="Type of Answers generator",
+    )
+
+
+def _render_conversation_token_summaries(key_prefix: str) -> None:
+    messages = st.session_state.get(
+        f"{key_prefix}_messages",
+        (),
+    )
+    if not isinstance(messages, (list, tuple)):
+        return
+
+    prompt_number = 0
+    usage_records = []
+    for message in messages:
+        if not isinstance(message, dict):
+            continue
+        if message.get("role") == "user":
+            prompt_number += 1
+        usage = message.get("usage")
+        if isinstance(usage, dict):
+            usage_records.append((prompt_number, usage))
+
+    if not usage_records:
+        return
+
+    st.markdown("**Token usage by prompt**")
+    for prompt_number, usage in usage_records:
+        output_token_limit = usage.get("output_token_limit")
+        if not isinstance(output_token_limit, int):
+            continue
+        input_tokens = usage.get("input_tokens")
+        output_tokens = usage.get("output_tokens")
+        reasoning_tokens = usage.get("reasoning_tokens")
+        st.caption(f"Prompt {prompt_number}")
+        render_token_usage(
+            input_tokens=(
+                input_tokens if isinstance(input_tokens, int) else None
+            ),
+            output_tokens=(
+                output_tokens if isinstance(output_tokens, int) else None
+            ),
+            output_token_limit=output_token_limit,
+            reasoning_tokens=(
+                reasoning_tokens
+                if isinstance(reasoning_tokens, int)
+                else None
+            ),
+        )
+
+
+def _render_drawn_answer_types() -> None:
+    error = st.session_state.pop(_TYPE_ANSWER_GENERATOR_ERROR_KEY, None)
+    if error:
+        st.error(error)
+
+    status = st.session_state.pop(_TYPE_ANSWER_ASSIGNMENT_STATUS_KEY, None)
+    if status:
+        st.success(status)
+
+    draws = st.session_state.get(_DRAWN_ANSWER_TYPE_DRAWS_KEY)
+    groups = st.session_state.get(_DRAWN_ANSWER_TYPE_GROUPS_KEY)
+    if groups:
+        st.markdown("**Generated answer-type groups**")
+        for group in groups:
+            st.caption(
+                f"{group.name} · {group.probability:.1%}: "
+                f"{', '.join(group.types)}"
+            )
+    if draws:
+        st.markdown("**Types drawn for Question 1/5–5/5**")
+        for index, (group_name, answer_type) in enumerate(draws, start=1):
+            st.caption(
+                f"Question {index}/5: {group_name} → {answer_type}"
+            )
+
+
+def _request_type_answer_generation() -> None:
+    if _TYPE_ANSWER_CATEGORY_CONTEXT_KEY not in st.session_state:
+        st.session_state[_TYPE_ANSWER_GENERATOR_ERROR_KEY] = (
+            "Generate a category and send it to the Type of Answers GPT first."
+        )
+        return
+
+    _clear_drawn_answer_types()
+    st.session_state.pop(_TYPE_ANSWER_GENERATOR_ERROR_KEY, None)
+    st.session_state[_TYPE_ANSWER_SEND_PENDING_KEY] = True
+
+
+def _store_generated_answer_type_pool(content: str) -> None:
+    st.session_state[_TYPE_ANSWER_GENERATED_RESPONSE_KEY] = content
+    category_context = st.session_state.get(
+        _TYPE_ANSWER_CATEGORY_CONTEXT_KEY
+    )
+    if category_context is None:
+        st.session_state[_TYPE_ANSWER_GENERATOR_ERROR_KEY] = (
+            "Generate a category and send it to the Type of Answers GPT first."
+        )
+        return
+    try:
+        groups = parse_answer_type_groups(content)
+    except ValueError as error:
+        st.session_state[_TYPE_ANSWER_GENERATOR_ERROR_KEY] = (
+            f"Could not use the generated answer-type groups: {error}"
+        )
+        return
+
+    st.session_state[_DRAWN_ANSWER_TYPE_GROUPS_KEY] = groups
+    st.session_state.pop(_TYPE_ANSWER_GENERATOR_ERROR_KEY, None)
+
+
+def _draw_generated_answer_types() -> None:
+    groups = st.session_state.get(_DRAWN_ANSWER_TYPE_GROUPS_KEY)
+    if not groups:
+        st.session_state[_TYPE_ANSWER_GENERATOR_ERROR_KEY] = (
+            "Generate a valid answer-type pool before drawing types."
+        )
+        return
+
+    try:
+        draws = draw_answer_types(groups, len(AGENT_MESSAGE_TEMPLATES))
+    except ValueError as error:
+        st.session_state[_TYPE_ANSWER_GENERATOR_ERROR_KEY] = (
+            f"Could not draw answer types: {error}"
+        )
+        return
+
+    st.session_state[_DRAWN_ANSWER_TYPE_DRAWS_KEY] = draws
+    st.session_state[_DRAWN_ANSWER_TYPES_KEY] = tuple(
+        answer_type for _, answer_type in draws
+    )
+    st.session_state.pop(_TYPE_ANSWER_GENERATOR_ERROR_KEY, None)
+
+
+def _clear_drawn_answer_types() -> None:
+    for key in (
+        _TYPE_ANSWER_GENERATED_RESPONSE_KEY,
+        _DRAWN_ANSWER_TYPES_KEY,
+        _DRAWN_ANSWER_TYPE_GROUPS_KEY,
+        _DRAWN_ANSWER_TYPE_DRAWS_KEY,
+        _TYPE_ANSWER_ASSIGNMENT_STATUS_KEY,
+        _TYPE_ANSWER_GENERATOR_ERROR_KEY,
+    ):
+        st.session_state.pop(key, None)
+
+
+def _send_drawn_types_to_question_generators() -> None:
+    category_context = st.session_state.get(
+        _TYPE_ANSWER_CATEGORY_CONTEXT_KEY
+    )
+    groups = st.session_state.get(_DRAWN_ANSWER_TYPE_GROUPS_KEY)
+    draws = st.session_state.get(_DRAWN_ANSWER_TYPE_DRAWS_KEY)
+    answer_types = st.session_state.get(_DRAWN_ANSWER_TYPES_KEY)
+    if category_context is None or not groups or not draws or not answer_types:
+        st.session_state[_TYPE_ANSWER_GENERATOR_ERROR_KEY] = (
+            "Draw the five answer types before sending them to the question "
+            "generators."
+        )
+        return
+    if len(answer_types) != len(AGENT_MESSAGE_TEMPLATES):
+        st.session_state[_TYPE_ANSWER_GENERATOR_ERROR_KEY] = (
+            "The draw must contain exactly five answer types."
+        )
+        return
+
+    st.session_state[_PROVIDED_CATEGORY_KEY] = category_context[0]
+    st.session_state[_PROVIDED_CATEGORY_CONTEXT_KEY] = category_context
+    st.session_state[_PROVIDED_ANSWER_TYPES_KEY] = answer_types
+    st.session_state[_PROVIDED_ANSWER_TYPE_GROUPS_KEY] = groups
+    st.session_state[_PROVIDED_ANSWER_TYPE_DRAWS_KEY] = draws
+    for question_number in range(1, len(AGENT_MESSAGE_TEMPLATES) + 1):
+        draft_key = f"{_question_key_prefix(question_number)}_input_draft"
+        st.session_state[draft_key] = _agent_message_for_question(
+            question_number
+        )
+    st.session_state[_TYPE_ANSWER_ASSIGNMENT_STATUS_KEY] = (
+        "Five answer types were sent to Questions 1/5–5/5."
+    )
 
 
 def _previous_questions_state_key(question_number: int) -> str:
     return f"vabanque_agent_{question_number}_previous_questions"
+
+
+def _clear_question_agent_history(
+    question_number: int,
+    history_path: Path,
+) -> None:
+    clear_prompt_history(history_path)
+    key_prefix = _question_key_prefix(question_number)
+    st.session_state.pop(_previous_questions_state_key(question_number), None)
+    st.session_state[f"{key_prefix}_reset_prompt_pending"] = True
+    st.session_state.pop(f"{key_prefix}_error", None)
 
 
 def _send_questions_to_next_bot(question_number: int) -> None:
@@ -702,9 +1791,21 @@ def _save_category_count() -> None:
 
 def _initialise_controls(level1_domains: tuple[Domain, ...]) -> None:
     domain_ids = tuple(domain.domain_id for domain in level1_domains)
-    if st.session_state.get(_CATEGORY_IDS_KEY) != domain_ids:
+    default_weight_signature = tuple(
+        (domain.domain_id, domain.waga) for domain in level1_domains
+    )
+    reset_defaults = (
+        st.session_state.get(_CATEGORY_IDS_KEY) != domain_ids
+        or st.session_state.get(_CATEGORY_DEFAULT_WEIGHTS_KEY)
+        != default_weight_signature
+        or _WEIGHTS_KEY not in st.session_state
+    )
+    if reset_defaults:
         st.session_state[_CATEGORY_IDS_KEY] = domain_ids
-        st.session_state[_WEIGHTS_KEY] = initial_weights(domain_ids)
+        st.session_state[_CATEGORY_DEFAULT_WEIGHTS_KEY] = (
+            default_weight_signature
+        )
+        st.session_state[_WEIGHTS_KEY] = default_level1_weights(level1_domains)
         st.session_state[_LEVEL2_PROBABILITIES_KEY] = {
             domain_id: _DEFAULT_DESCEND_PROBABILITY for domain_id in domain_ids
         }
@@ -750,7 +1851,7 @@ def _initialise_controls(level1_domains: tuple[Domain, ...]) -> None:
         ):
             for suffix in ("slider", "input"):
                 key = _control_key(domain_id, level, suffix)
-                if key not in st.session_state:
+                if reset_defaults or key not in st.session_state:
                     st.session_state[key] = value
 
 
@@ -1010,8 +2111,6 @@ def _control_key(domain_id: str, level: int, suffix: str) -> str:
 
 def _render_generated_categories(
     categories: tuple[GeneratedCategory, ...],
-    domains: tuple[Domain, ...],
-    answer_types_by_category: Mapping[str, tuple[str, ...]],
 ) -> None:
     st.subheader("Generated category draw")
     for index, category in enumerate(categories, start=1):
@@ -1020,7 +2119,7 @@ def _render_generated_categories(
 
     if len(categories) > 1:
         selected_index = st.selectbox(
-            "Category to provide to agents",
+            "Category to send to Category Tweaker",
             options=tuple(range(len(categories))),
             format_func=lambda index: (
                 f"{index + 1}. "
@@ -1036,14 +2135,15 @@ def _render_generated_categories(
         selected_category.path[-1].domain_name,
         selected_category.level1.domain_name,
     )
-    answer_type_options = _answer_type_options_for_category(
-        category_context,
-        domains,
-        answer_types_by_category,
-    )
-    st.button(
-        "Provide Category and Type of Answers to Agents",
-        key="vabanque_engine_provide_category_to_agents",
-        on_click=_provide_category_to_agents,
-        args=(category_context, answer_type_options),
-    )
+    send_column, status_column = st.columns(2)
+    with send_column:
+        st.button(
+            "Send category to twister",
+            key="vabanque_engine_send_category_to_twister",
+            type="primary",
+            on_click=_send_category_to_category_tweaker,
+            args=(category_context,),
+        )
+    with status_column:
+        if st.session_state.get(_CATEGORY_TO_TWISTER_SENT_KEY):
+            st.success("Sent successfully.")

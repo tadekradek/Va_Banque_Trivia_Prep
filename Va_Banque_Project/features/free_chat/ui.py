@@ -140,12 +140,21 @@ def render(
     history_title: str = "Free Chat",
     settings: OpenAIChatSettings | None = None,
     compact_title: bool = False,
+    show_title: bool = True,
+    show_send_button: bool = True,
+    show_messages: bool = True,
+    clear_conversation_label: str = "Clear conversation",
+    on_clear_conversation: Callable[[], None] | None = None,
     on_send_to_next: Callable[[], None] | None = None,
+    send_to_next_label: str = "Send to next bot",
+    send_to_next_help: str = "Pass this bot's generated JSON to the next bot.",
+    on_response: Callable[[str], None] | None = None,
 ) -> None:
-    if compact_title:
-        st.subheader(title)
-    else:
-        st.title(title)
+    if show_title:
+        if compact_title:
+            st.subheader(title)
+        else:
+            st.title(title)
     if default_prompt is None:
         st.caption("Start a conversation without prefilled context or instructions.")
     else:
@@ -189,17 +198,18 @@ def render(
         error_message = st.session_state.pop(error_key, None)
         if error_message:
             st.error(error_message)
-        for message in messages:
-            with st.chat_message(message["role"]):
-                st.write(message["content"])
-                usage = message.get("usage")
-                if usage:
-                    render_token_usage(
-                        input_tokens=usage["input_tokens"],
-                        output_tokens=usage["output_tokens"],
-                        output_token_limit=usage["output_token_limit"],
-                        reasoning_tokens=usage["reasoning_tokens"],
-                    )
+        if show_messages:
+            for message in messages:
+                with st.chat_message(message["role"]):
+                    st.write(message["content"])
+                    usage = message.get("usage")
+                    if usage:
+                        render_token_usage(
+                            input_tokens=usage["input_tokens"],
+                            output_tokens=usage["output_tokens"],
+                            output_token_limit=usage["output_token_limit"],
+                            reasoning_tokens=usage["reasoning_tokens"],
+                        )
 
         if default_prompt is None:
             question = st.chat_input(
@@ -214,26 +224,35 @@ def render(
                 height=240,
                 max_chars=MAX_MESSAGE_CHARS,
             )
-            question = (
-                st.session_state[draft_key]
-                if st.button("Send message", key=f"{key_prefix}_send")
-                else None
-            )
+            if show_send_button:
+                question = (
+                    st.session_state[draft_key]
+                    if st.button("Send message", key=f"{key_prefix}_send")
+                    else None
+                )
+            else:
+                question = None
         if st.button(
-            "Clear conversation",
+            clear_conversation_label,
             key=f"{key_prefix}_clear_conversation",
         ):
-            messages.clear()
-            st.rerun()
+            try:
+                if on_clear_conversation is not None:
+                    on_clear_conversation()
+            except OSError as error:
+                st.error(f"Could not clear conversation and history: {error}")
+            else:
+                messages.clear()
+                st.rerun()
         if on_send_to_next is not None:
             st.button(
-                "Send to next bot",
+                send_to_next_label,
                 key=f"{key_prefix}_send_to_next",
                 on_click=on_send_to_next,
                 disabled=not any(
                     message.get("role") == "assistant" for message in messages
                 ),
-                help="Pass this bot's generated JSON to the next bot.",
+                help=send_to_next_help,
             )
         return question
 
@@ -267,6 +286,9 @@ def render(
         ):
             if default_prompt is not None:
                 question = st.session_state[draft_key]
+    if st.session_state.pop(f"{key_prefix}_send_message_pending", False):
+        if default_prompt is not None:
+            question = st.session_state[draft_key]
     if not question or not question.strip():
         return
 
@@ -342,6 +364,8 @@ def render(
             "usage": usage,
         }
     )
+    if on_response is not None:
+        on_response(answer)
     try:
         save_prompt_response(prompt_record.prompt_id, answer, history_path)
     except (OSError, ValueError) as error:

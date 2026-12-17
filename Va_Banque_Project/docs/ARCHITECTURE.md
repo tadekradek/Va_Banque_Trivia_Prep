@@ -18,26 +18,58 @@
 - Engines → Vabanque Engine queries `vabanque_domains.sqlite3` and
   `vabanque_question_types.sqlite3`, imported from their repository-root CSV
   sources. Domain records retain parent-domain IDs for level-by-level lookup.
-  Phase 1 keeps level-1 weights and descent probabilities in session state;
-  generation samples unique level-1 domains and conditionally selects level-2
-  and level-3 descendants. Phase 2 starts from the imported
+  Phase 1 initializes level-1 probabilities proportionally from each root
+  domain's imported `waga` and keeps edited weights and descent probabilities
+  in session state; generation samples unique level-1 domains and conditionally
+  selects level-2 and level-3 descendants. Phase 2 starts from the imported
   `effective_weight_pct` values and keeps question-type weights session-scoped,
   returning to those defaults for a new app session. Below Phase 2, the page
-  renders five difficulty-specific Question Generation GPT panels. Model
-  selection, output-token limit, reasoning effort, verbosity, model context,
-  and chatbot instructions are shared. Each panel keeps its own conversation
-  and prompt history. After drawing categories, the user can choose one and
-  send it to all five editable agent-message drafts with “Provide it to
-  agents”; category generation defaults to one result. Each of the first four
-  agents can pass its JSON output and inherited prior questions to the next
-  agent, whose prompt carries them in a `Poprzednie Pytania` field. Providing a
-  category sends its final name together with the level-1 database category.
-  Answer types come from `type_of_question.sqlite3`: an exact generated-category
-  row is preferred; a matching ancestor is used for deeper results, and
-  level-1-only results draw from the mapped descendants of that root. Five types
-  are sampled with replacement for the agent prompts. The shared model context loads from the latest tracked version in
+  renders a Category Tweaker expander, a Type of Answers Generator GPT expander,
+  and a separate Question Generator GPT expander containing the five
+  difficulty-specific agents. They start collapsed in a fresh session and can
+  be opened from their title arrows; the Question Generator GPT remains open
+  once an agent has conversation messages. Phase 2 remains between category
+  selection and the Category Tweaker. After category generation, the category
+  can be sent to the tweaker,
+  which has independent OpenAI settings, blank chatbot instructions, prompt/chat
+  history, and a 0–1 twist-probability slider. The “Perform twist” action draws
+  against that probability; only a selected twist calls the GPT, otherwise the
+  original category is retained. The tweaker's initial context is imported from
+  the repository-root `prompt_agent_twist.txt` and saved to its own versioned
+  context history, accessible from the sidebar navigation. The context can be
+  restored and saved as new versions. The response and token summary appear
+  under “Perform twist” only for a successful twist. If the probability draw
+  skips the GPT or it returns `bez_twistu`, the original category is routed to
+  the Type of Answers generator, with no GPT response or token information
+  displayed. For `ok`, the new category and `dla_generatora.zasada`/`zakazy`
+  are routed directly to the question agents, bypassing the Type of Answers
+  generator. Twisted agent prompts replace the answer-type field with those
+  two constraints. The shared question-generator context stays constant and
+  explains how to apply the optional fields when present. The Type of Answers
+  generator is a collapsible panel with independent OpenAI settings, versioned
+  model context, blank chatbot instructions, and prompt/chat history. Its
+  initial context is imported from the repository-root
+  `type_of_answers_context.txt` and saved to its own context history; that
+  history is accessible from the sidebar navigation. Its context can be
+  restored and saved as new versions.
+  The external “Generate types of answers by GPT” action sends the category
+  prompt to this GPT and displays its response outside the panel. After a
+  valid answer-type pool is generated, “Draw 5 types of answers” selects
+  groups by their percentage probabilities and types uniformly within each
+  group. The results are displayed before the separate “Send types to Question
+  Generator GPT” action populates Questions 1/5–5/5 respectively. The five
+  question-generation agents retain their existing shared OpenAI settings and
+  versioned Model Context. Sidebar context-history labels are “Category Tweaker
+  Context Versions,” “Type of Answers Generator Context Versions,” and
+  “Questions Generator Context Versions.” Each of the first four agents can pass its JSON
+  output and inherited prior questions to the next agent, whose prompt carries
+  them in a `Poprzednie Pytania` field. The agents' shared model context loads
+  from the latest tracked version in
   `features/vabanque_engine/model_context_versions.json`; edits can be saved as
   new versions and older versions restored from the Question 5/5 history panel.
+  Clearing an agent conversation also clears its prompt history and incoming
+  `Poprzednie Pytania` state. Category transfers to the tweaker or question
+  agents display an adjacent success indicator after sending.
 - Chemical Elements Table imports the `elements_database.xlsx` workbook into
   `data/databases/elements_database.sqlite3` through its explicit importer.
   The importer preserves worksheet columns, adds verified primary/foreign keys
