@@ -14,6 +14,13 @@ from features.paintings_world.data import (
     import_paintings_csv,
     import_paintings_workbook,
 )
+from features.vabanque_engine_v2.data import (
+    DATABASE_PATH as V2_ANSWER_DISTRIBUTIONS_DATABASE_PATH,
+    SOURCE_CSV_NAME as V2_ANSWER_DISTRIBUTIONS_SOURCE_NAME,
+    WEIGHTS_SOURCE_PATH as V1_DOMAIN_WEIGHTS_SOURCE_PATH,
+    import_phase1_database,
+    phase1_database_is_current,
+)
 from shared.config import DATABASE_DIR, DATA_DIR
 from shared.tabular_database import import_csv, import_workbook
 
@@ -54,6 +61,10 @@ _CSV_IMPORTS = {
         DATABASE_DIR / "vabanque_question_types.sqlite3",
         ("type_id", "family_id"),
     ),
+    V2_ANSWER_DISTRIBUTIONS_SOURCE_NAME: CsvImport(
+        V2_ANSWER_DISTRIBUTIONS_DATABASE_PATH,
+        ("domain_id", "hierarchy_level"),
+    ),
     "vabanque_question_types.csv": CsvImport(
         DATABASE_DIR / "vabanque_question_types.sqlite3",
         ("type_id", "family_id"),
@@ -73,6 +84,7 @@ _CSV_IMPORTS = {
     ),
 }
 _WORKBOOK_IMPORTS = {
+    "calibration_ladders.xlsx": DATABASE_DIR / "calibration_ladders.sqlite3",
     "type_of_question.xlsx": DATABASE_DIR / "type_of_question.sqlite3",
     "paintings_poland_final.xlsx": DATABASE_DIR / "paintings_poland_final.sqlite3",
 }
@@ -111,6 +123,28 @@ def _import_source(source_path: Path, force: bool) -> None:
                 PAINTINGS_CSV_PATH,
             )
             print(f"Imported {source_path.name} -> {PAINTINGS_DATABASE_PATH.name}")
+        return
+
+    if source_path.name == V2_ANSWER_DISTRIBUTIONS_SOURCE_NAME:
+        if (
+            not force
+            and phase1_database_is_current(
+                source_path,
+                V1_DOMAIN_WEIGHTS_SOURCE_PATH,
+                V2_ANSWER_DISTRIBUTIONS_DATABASE_PATH,
+            )
+        ):
+            print(f"Already imported: {source_path.name}")
+            return
+        import_phase1_database(
+            source_path,
+            V1_DOMAIN_WEIGHTS_SOURCE_PATH,
+            V2_ANSWER_DISTRIBUTIONS_DATABASE_PATH,
+        )
+        print(
+            f"Imported {source_path.name} with V1 category weights -> "
+            f"{V2_ANSWER_DISTRIBUTIONS_DATABASE_PATH.name}"
+        )
         return
 
     if source_path.suffix.casefold() == ".csv":

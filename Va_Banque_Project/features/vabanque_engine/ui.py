@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
 from functools import partial
 from pathlib import Path
 from random import random
+from time import perf_counter
 
 import streamlit as st
+from dotenv import load_dotenv
+from openai import APIError
 
 from features.free_chat.history import clear_prompt_history
+from features.free_chat.history import record_prompt, save_prompt_response
 from features.free_chat.ui import (
     OpenAIChatSettings,
     render as render_free_chat,
 )
+from features.study_assistant.context import build_context
 from features.vabanque_engine.data import (
     Domain,
     QuestionType,
@@ -19,6 +26,21 @@ from features.vabanque_engine.data import (
     default_question_type_weights,
     load_domains,
     load_question_types,
+)
+from features.vabanque_engine.calibration_ladders import (
+    CalibrationLadder,
+    sample_calibration_ladders,
+)
+from features.vabanque_engine.question_flow import (
+    QUESTION_COUNT,
+    QuestionFlow,
+    build_question_graph_dot,
+    parse_generated_question,
+)
+from features.vabanque_engine.saved_categories import (
+    SavedCategoryRecord,
+    load_saved_categories,
+    save_category,
 )
 from features.vabanque_engine.context_history import (
     CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH,
@@ -29,6 +51,7 @@ from features.vabanque_engine.context_history import (
     load_model_context_history,
 )
 from features.vabanque_engine.answer_types import (
+    AnswerTypeGroup,
     draw_answer_types,
     parse_answer_type_groups,
 )
@@ -37,11 +60,13 @@ from features.vabanque_engine.generation import (
     default_level1_weights,
     generate_categories,
     initial_weights,
+    random_level1_weights,
     rebalance_weights,
 )
 from features.vabanque_engine.prompts import (
     ANSWER_TYPE_CONTEXT_UPDATE,
     AGENT_MESSAGE_TEMPLATES,
+    CALIBRATION_LADDERS_PLACEHOLDER,
     CATEGORY_TWIST_CONTEXT_UPDATE,
     DEFAULT_QUESTION_GENERATION_CONTEXT,
     GENERATED_CATEGORY_PLACEHOLDER,
@@ -53,6 +78,7 @@ from features.vabanque_engine.prompts import (
     TYPE_ANSWER_GENERATION_PROMPT_TEMPLATE,
     TYPE_OF_ANSWER_PLACEHOLDER,
 )
+from services.ai import create_response, response_statistics
 from shared.config import PROJECT_DIR
 from shared.openai_ui import render_openai_settings, render_token_usage
 
@@ -104,9 +130,69 @@ _TYPE_ANSWER_GENERATED_RESPONSE_KEY = (
 _TYPE_ANSWER_ASSIGNMENT_STATUS_KEY = (
     "vabanque_engine_type_answer_assignment_status"
 )
+_CALIBRATION_LADDER_SAMPLES_KEY = (
+    "vabanque_engine_calibration_ladder_samples"
+)
+_CALIBRATION_LADDER_ERROR_KEY = (
+    "vabanque_engine_calibration_ladder_error"
+)
 _COUNT_DEFAULT_VERSION_KEY = "vabanque_engine_category_count_default_version"
 _AGENT_MESSAGE_TEMPLATE_VERSION_KEY = (
     "vabanque_engine_agent_message_template_version"
+)
+_QUESTION_GENERATOR_EXPANDED_KEY = (
+    "vabanque_engine_question_generator_expanded_after_response"
+)
+_QUESTION_GRAPH_DOT_KEY = "vabanque_engine_question_graph_dot"
+_QUESTION_GRAPH_ERROR_KEY = "vabanque_engine_question_graph_error"
+_CATEGORY_SAVE_STATUS_KEY = "vabanque_engine_category_save_status"
+_CATEGORY_SAVE_ERROR_KEY = "vabanque_engine_category_save_error"
+_AUTOMATIC_POPULATION_LEVEL1_MODE_KEY = (
+    "vabanque_engine_automatic_population_level1_mode"
+)
+_AUTOMATIC_POPULATION_LEVEL2_PROBABILITY_KEY = (
+    "vabanque_engine_automatic_population_level2_probability"
+)
+_AUTOMATIC_POPULATION_LEVEL3_PROBABILITY_KEY = (
+    "vabanque_engine_automatic_population_level3_probability"
+)
+_AUTOMATIC_POPULATION_STATUS_KEY = (
+    "vabanque_engine_automatic_population_status"
+)
+_AUTOMATIC_POPULATION_ERROR_KEY = (
+    "vabanque_engine_automatic_population_error"
+)
+_AUTOMATIC_POPULATION_STEP_KEY = (
+    "vabanque_engine_automatic_population_step"
+)
+_AUTOMATIC_POPULATION_DURATION_KEY = (
+    "vabanque_engine_automatic_population_duration"
+)
+_AUTOMATIC_POPULATION_SAVED_KEY = (
+    "vabanque_engine_automatic_population_saved"
+)
+_AUTOMATIC_POPULATION_GRAPH_DOT_KEY = (
+    "vabanque_engine_automatic_population_graph_dot"
+)
+_AUTOMATIC_POPULATION_SUPPRESS_QUESTION_EXPANSION_KEY = (
+    "vabanque_engine_automatic_population_suppress_question_expansion"
+)
+_AUTOMATIC_POPULATION_WARNINGS_KEY = (
+    "vabanque_engine_automatic_population_warnings"
+)
+_AUTOMATIC_POPULATION_TOKEN_USAGE_KEY = (
+    "vabanque_engine_automatic_population_token_usage"
+)
+_AUTOMATIC_POPULATION_TRANSIENT_KEYS = (
+    _AUTOMATIC_POPULATION_STATUS_KEY,
+    _AUTOMATIC_POPULATION_ERROR_KEY,
+    _AUTOMATIC_POPULATION_STEP_KEY,
+    _AUTOMATIC_POPULATION_DURATION_KEY,
+    _AUTOMATIC_POPULATION_SAVED_KEY,
+    _AUTOMATIC_POPULATION_GRAPH_DOT_KEY,
+    _AUTOMATIC_POPULATION_SUPPRESS_QUESTION_EXPANSION_KEY,
+    _AUTOMATIC_POPULATION_WARNINGS_KEY,
+    _AUTOMATIC_POPULATION_TOKEN_USAGE_KEY,
 )
 _COMMON_CONTEXT_DEFAULT_VERSION_KEY = (
     "vabanque_engine_common_context_default_version"
@@ -204,7 +290,7 @@ _DEFAULT_DESCEND_PROBABILITY = 0.5
 
 
 def render() -> None:
-    st.title("Vabanque Engine")
+    st.title("Vabanque Engine v1")
     st.caption(
         "Set level-1 draw weights and the chance to continue to levels 2 and 3. "
         "Child categories are selected with equal probability."
@@ -297,6 +383,7 @@ def render() -> None:
         ),
     )
     if st.button("Generate categories", type="primary"):
+        _reset_generator_workflow()
         st.session_state[_RESULTS_KEY] = generate_categories(
             domains,
             weights,
@@ -304,9 +391,6 @@ def render() -> None:
             st.session_state[_LEVEL3_PROBABILITIES_KEY],
             int(st.session_state[_COUNT_KEY]),
         )
-        st.session_state.pop(_CATEGORY_TO_PROVIDE_KEY, None)
-        _reset_category_tweaker_stage()
-        _reset_answer_type_stage()
 
     generated_categories = st.session_state.get(_RESULTS_KEY, ())
     if generated_categories:
@@ -334,6 +418,12 @@ def render() -> None:
 
     _render_category_tweaker()
     _render_type_answer_generator()
+    calibration_error = st.session_state.pop(
+        _CALIBRATION_LADDER_ERROR_KEY,
+        None,
+    )
+    if calibration_error:
+        st.error(calibration_error)
 
     with st.expander(
         "Question Generator GPT",
@@ -373,6 +463,14 @@ def render() -> None:
         )
         _render_question_generation_engines(question_generation_settings)
 
+    _render_saved_category_inventory()
+    if not (
+        st.session_state.get(_AUTOMATIC_POPULATION_STATUS_KEY)
+        or st.session_state.get(_AUTOMATIC_POPULATION_ERROR_KEY)
+    ):
+        _render_question_flow_controls()
+    _render_automatic_population(domains, level1_domains)
+
 
 def _render_question_generation_engines(
     settings: OpenAIChatSettings,
@@ -400,6 +498,7 @@ def _render_question_generation_engines(
                 clear_conversation_label=(
                     "Clear conversation and questions history"
                 ),
+                show_user_messages=False,
                 on_clear_conversation=partial(
                     _clear_question_agent_history,
                     question_number,
@@ -410,6 +509,7 @@ def _render_question_generation_engines(
                     if question_number < len(AGENT_MESSAGE_TEMPLATES)
                     else None
                 ),
+                on_response=_mark_question_generator_as_expanded,
             )
             if question_number == len(question_columns):
                 _render_model_context_versions(
@@ -420,13 +520,629 @@ def _render_question_generation_engines(
                 )
 
 
+def _render_question_flow_controls() -> None:
+    if (
+        _latest_question_response(QUESTION_COUNT) is not None
+        and not st.session_state.get(_AUTOMATIC_POPULATION_SAVED_KEY, False)
+    ):
+        if st.button(
+            "Save Category",
+            key="vabanque_engine_save_category",
+            type="primary",
+        ):
+            try:
+                flow = _current_question_flow()
+                record_id = save_category(
+                    flow.category,
+                    flow.level_1_hierarchy,
+                    flow.questions,
+                )
+            except (OSError, sqlite3.Error, ValueError) as error:
+                st.session_state[_CATEGORY_SAVE_ERROR_KEY] = str(error)
+            else:
+                st.session_state[_CATEGORY_SAVE_STATUS_KEY] = (
+                    f"Category saved as record {record_id}."
+                )
+                st.session_state.pop(_CATEGORY_SAVE_ERROR_KEY, None)
+
+        save_error = st.session_state.pop(_CATEGORY_SAVE_ERROR_KEY, None)
+        if save_error:
+            st.error(f"Could not save category: {save_error}")
+        save_status = st.session_state.get(_CATEGORY_SAVE_STATUS_KEY)
+        if save_status:
+            st.success(save_status)
+
+    with st.expander(
+        "Question graph",
+        expanded=bool(st.session_state.get(_QUESTION_GRAPH_DOT_KEY)),
+    ):
+        if st.button(
+            "Generate question flow",
+            key="vabanque_engine_generate_question_flow",
+            type="primary",
+        ):
+            try:
+                graph = build_question_graph_dot(_current_question_flow())
+            except ValueError as error:
+                st.session_state.pop(_QUESTION_GRAPH_DOT_KEY, None)
+                st.session_state[_QUESTION_GRAPH_ERROR_KEY] = str(error)
+            else:
+                st.session_state[_QUESTION_GRAPH_DOT_KEY] = graph
+                st.session_state.pop(_QUESTION_GRAPH_ERROR_KEY, None)
+
+        graph_error = st.session_state.pop(_QUESTION_GRAPH_ERROR_KEY, None)
+        if graph_error:
+            st.error(f"Could not generate question flow: {graph_error}")
+        graph = st.session_state.get(_QUESTION_GRAPH_DOT_KEY)
+        if graph:
+            st.graphviz_chart(graph, width="stretch")
+            _render_category_token_summary()
+
+def _render_automatic_population(
+    domains: tuple[Domain, ...],
+    level1_domains: tuple[Domain, ...],
+) -> None:
+    labels = {
+        "current": "Current manual Level 1 settings",
+        "equal": "All equal weights",
+        "default": "Default weights (waga)",
+        "random": "Random weights for each run",
+    }
+    with st.expander(
+        "Automatic Population",
+        expanded=bool(
+            st.session_state.get(_AUTOMATIC_POPULATION_STATUS_KEY)
+            or st.session_state.get(_AUTOMATIC_POPULATION_ERROR_KEY)
+        ),
+    ):
+        st.selectbox(
+            "Level 1 category weighting",
+            options=tuple(labels),
+            format_func=labels.__getitem__,
+            key=_AUTOMATIC_POPULATION_LEVEL1_MODE_KEY,
+        )
+        st.slider(
+            "Level 2 descent probability",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.5,
+            step=0.01,
+            key=_AUTOMATIC_POPULATION_LEVEL2_PROBABILITY_KEY,
+        )
+        st.slider(
+            "Level 3 descent probability",
+            min_value=0.0,
+            max_value=1.0,
+            value=0.5,
+            step=0.01,
+            key=_AUTOMATIC_POPULATION_LEVEL3_PROBABILITY_KEY,
+        )
+
+        progress_display = st.empty()
+        if st.button(
+            "Generate Category",
+            key="vabanque_engine_automatic_population_generate",
+            type="primary",
+        ):
+            _run_automatic_population(
+                domains,
+                level1_domains,
+                progress_display,
+            )
+            if (
+                st.session_state.get(_AUTOMATIC_POPULATION_STATUS_KEY)
+                or st.session_state.get(_AUTOMATIC_POPULATION_ERROR_KEY)
+            ):
+                st.rerun()
+
+        status = st.session_state.get(_AUTOMATIC_POPULATION_STATUS_KEY)
+        if status:
+            st.success(status)
+        error = st.session_state.get(_AUTOMATIC_POPULATION_ERROR_KEY)
+        if error:
+            st.error(error)
+        for warning in st.session_state.get(
+            _AUTOMATIC_POPULATION_WARNINGS_KEY,
+            (),
+        ):
+            st.warning(warning)
+        graph = st.session_state.get(
+            _AUTOMATIC_POPULATION_GRAPH_DOT_KEY
+        )
+        if graph:
+            st.graphviz_chart(graph, width="stretch")
+            usage_records = st.session_state.get(
+                _AUTOMATIC_POPULATION_TOKEN_USAGE_KEY,
+                [],
+            )
+            _render_category_token_summary(usage_records)
+        duration = st.session_state.get(_AUTOMATIC_POPULATION_DURATION_KEY)
+        if isinstance(duration, (int, float)):
+            st.caption(
+                f"Processing time: {_format_processing_duration(duration)}"
+            )
+
+    st.button(
+        "Clear generator",
+        key="vabanque_engine_clear_generator",
+        on_click=_reset_generator_workflow,
+    )
+
+
+def _render_saved_category_inventory() -> None:
+    with st.sidebar.expander("Saved Category Inventory", expanded=False):
+        try:
+            records = load_saved_categories()
+        except (OSError, sqlite3.Error, ValueError) as error:
+            st.error(f"Could not load saved category inventory: {error}")
+            return
+
+        if not records:
+            st.caption("No saved categories yet.")
+            return
+
+        for record in records:
+            if st.button(
+                f"{record.record_id}. {record.category}",
+                key=f"vabanque_saved_category_{record.record_id}",
+                use_container_width=True,
+            ):
+                _show_saved_category_record(record)
+
+
+@st.dialog("Saved category", width="large")
+def _show_saved_category_record(record: SavedCategoryRecord) -> None:
+    st.subheader(record.category)
+    st.caption(f"Record {record.record_id} · Saved at {record.saved_at}")
+    st.write(f"Level 1 hierarchy: {record.level_1_hierarchy}")
+    for question_number, question in enumerate(record.questions, start=1):
+        st.markdown(f"**Question {question_number}**")
+        st.write(f"Clue: {question.clue}")
+        st.write(f"Correct answer: {question.answer}")
+
+
+def _run_automatic_population(
+    domains: tuple[Domain, ...],
+    level1_domains: tuple[Domain, ...],
+    progress_display,
+) -> None:
+    started_at = perf_counter()
+    for key in _AUTOMATIC_POPULATION_TRANSIENT_KEYS:
+        st.session_state.pop(key, None)
+    warnings: list[str] = []
+    usage_records: list[dict[str, object]] = []
+    st.session_state[_AUTOMATIC_POPULATION_TOKEN_USAGE_KEY] = usage_records
+
+    def set_step(step: str) -> None:
+        st.session_state[_AUTOMATIC_POPULATION_STEP_KEY] = step
+        progress_display.info(step)
+
+    try:
+        set_step("Generating Category...")
+        level1_weights = _automatic_level1_weights(level1_domains)
+        domain_ids = tuple(domain.domain_id for domain in level1_domains)
+        level2_probability = float(
+            st.session_state.get(
+                _AUTOMATIC_POPULATION_LEVEL2_PROBABILITY_KEY,
+                0.5,
+            )
+        )
+        level3_probability = float(
+            st.session_state.get(
+                _AUTOMATIC_POPULATION_LEVEL3_PROBABILITY_KEY,
+                0.5,
+            )
+        )
+        generated_category = generate_categories(
+            domains,
+            level1_weights,
+            {
+                domain_id: level2_probability
+                for domain_id in domain_ids
+            },
+            {
+                domain_id: level3_probability
+                for domain_id in domain_ids
+            },
+            1,
+        )[0]
+        category = generated_category.path[-1].domain_name
+        level_1_hierarchy = generated_category.level1.domain_name
+
+        load_dotenv(PROJECT_DIR.parent / ".env", override=True)
+        api_key = os.getenv("OPENAI_API_KEY", "").strip()
+        if not api_key:
+            raise ValueError(
+                "OPENAI_API_KEY is missing. Add it to the repository .env file."
+            )
+
+        set_step("Generating Types of Questions...")
+        type_settings = _automatic_chat_settings(
+            _TYPE_ANSWER_SETTINGS_KEY_PREFIX,
+            st.session_state.get(_TYPE_ANSWER_DEFAULT_CONTEXT_KEY, ""),
+        )
+        type_response = _run_automatic_chat_request(
+            prompt=_type_answer_generation_prompt(category),
+            settings=type_settings,
+            history_path=(
+                PROJECT_DIR
+                / ".data"
+                / "vabanque_type_of_answers_generator_prompts.json"
+            ),
+            history_title="Type of Answers generator",
+            api_key=api_key,
+            warnings=warnings,
+            usage_records=usage_records,
+        )
+        groups = parse_answer_type_groups(type_response)
+
+        set_step("Drawing types of answers...")
+        draws = draw_answer_types(groups, QUESTION_COUNT)
+        answer_types = tuple(answer_type for _, answer_type in draws)
+        set_step("Drawing calibration ladders...")
+        calibration_ladders = {
+            question_number: sample_calibration_ladders(level_1_hierarchy)
+            for question_number in range(1, QUESTION_COUNT + 1)
+        }
+
+        question_settings = _automatic_chat_settings(
+            _COMMON_SETTINGS_KEY_PREFIX,
+            DEFAULT_QUESTION_GENERATION_CONTEXT,
+        )
+        question_responses: list[str] = []
+        previous_questions: list[object] = []
+        for question_number in range(1, QUESTION_COUNT + 1):
+            set_step(f"Generating Question {question_number}...")
+            history_filename = (
+                "vabanque_question_generation_prompts.json"
+                if question_number == 1
+                else (
+                    f"vabanque_question_{question_number}_of_5_prompts.json"
+                )
+            )
+            question_response = _run_automatic_chat_request(
+                prompt=_build_question_agent_message(
+                    question_number,
+                    generated_category=category,
+                    answer_type=answer_types[question_number - 1],
+                    previous_questions=previous_questions,
+                    calibration_ladders=calibration_ladders[
+                        question_number
+                    ],
+                    twist_constraints=None,
+                ),
+                settings=question_settings,
+                history_path=PROJECT_DIR / ".data" / history_filename,
+                history_title=f"Question {question_number}/5",
+                api_key=api_key,
+                warnings=warnings,
+                usage_records=usage_records,
+            )
+            question_responses.append(question_response)
+            if question_number < QUESTION_COUNT:
+                previous_questions = _append_question_response(
+                    previous_questions,
+                    question_response,
+                )
+
+        set_step("Generating question graph and saving category...")
+        questions = tuple(
+            parse_generated_question(response, question_number)
+            for question_number, response in enumerate(
+                question_responses,
+                start=1,
+            )
+        )
+        flow = QuestionFlow(
+            original_category=category,
+            level_1_hierarchy=level_1_hierarchy,
+            category=category,
+            tweaker_performed=False,
+            question_type_groups=groups,
+            answer_types=answer_types,
+            questions=questions,
+        )
+        graph = build_question_graph_dot(flow)
+        record_id = save_category(
+            flow.category,
+            flow.level_1_hierarchy,
+            flow.questions,
+        )
+        st.session_state[_AUTOMATIC_POPULATION_GRAPH_DOT_KEY] = graph
+        st.session_state[_AUTOMATIC_POPULATION_SAVED_KEY] = True
+        st.session_state[
+            _AUTOMATIC_POPULATION_SUPPRESS_QUESTION_EXPANSION_KEY
+        ] = True
+        st.session_state[_AUTOMATIC_POPULATION_STATUS_KEY] = (
+            f"Category successfully generated and saved to inventory "
+            f"(record {record_id}): {flow.category}"
+        )
+        st.session_state[_AUTOMATIC_POPULATION_DURATION_KEY] = (
+            perf_counter() - started_at
+        )
+        st.session_state[_AUTOMATIC_POPULATION_WARNINGS_KEY] = tuple(warnings)
+        st.session_state.pop(_AUTOMATIC_POPULATION_ERROR_KEY, None)
+        st.session_state.pop(_AUTOMATIC_POPULATION_STEP_KEY, None)
+    except (APIError, OSError, sqlite3.Error, ValueError) as error:
+        step = st.session_state.get(
+            _AUTOMATIC_POPULATION_STEP_KEY,
+            "Automatic Population",
+        )
+        st.session_state[_AUTOMATIC_POPULATION_ERROR_KEY] = (
+            f"{step} failed: {error}"
+        )
+        st.session_state.pop(_AUTOMATIC_POPULATION_STATUS_KEY, None)
+        st.session_state.pop(_AUTOMATIC_POPULATION_SAVED_KEY, None)
+        st.session_state.pop(_AUTOMATIC_POPULATION_DURATION_KEY, None)
+        st.session_state.pop(_AUTOMATIC_POPULATION_GRAPH_DOT_KEY, None)
+        st.session_state[
+            _AUTOMATIC_POPULATION_SUPPRESS_QUESTION_EXPANSION_KEY
+        ] = True
+        progress_display.empty()
+
+
+def _automatic_level1_weights(
+    level1_domains: tuple[Domain, ...],
+) -> dict[str, float]:
+    domain_ids = tuple(domain.domain_id for domain in level1_domains)
+    mode = st.session_state.get(
+        _AUTOMATIC_POPULATION_LEVEL1_MODE_KEY,
+        "current",
+    )
+    if mode == "current":
+        weights = st.session_state.get(_WEIGHTS_KEY)
+        if not isinstance(weights, dict):
+            raise ValueError("Current manual Level 1 weights are unavailable.")
+        return weights.copy()
+    if mode == "equal":
+        return initial_weights(domain_ids)
+    if mode == "default":
+        return default_level1_weights(level1_domains)
+    if mode == "random":
+        return random_level1_weights(domain_ids)
+    raise ValueError(f"Unknown Level 1 weighting mode: {mode!r}.")
+
+
+def _automatic_chat_settings(
+    settings_prefix: str,
+    default_context: str,
+) -> OpenAIChatSettings:
+    return OpenAIChatSettings(
+        model=st.session_state.get(
+            f"{settings_prefix}_model",
+            "gpt-6-luna",
+        ),
+        max_output_tokens=int(
+            st.session_state.get(f"{settings_prefix}_max_tokens", 1000)
+        ),
+        reasoning_effort=st.session_state.get(
+            f"{settings_prefix}_reasoning_effort",
+            "low",
+        ),
+        verbosity=st.session_state.get(
+            f"{settings_prefix}_verbosity",
+            "low",
+        ),
+        instructions=st.session_state.get(
+            f"{settings_prefix}_instructions",
+            "",
+        ),
+        context_message=st.session_state.get(
+            f"{settings_prefix}_model_context",
+            default_context,
+        ),
+    )
+
+
+def _run_automatic_chat_request(
+    *,
+    prompt: str,
+    settings: OpenAIChatSettings,
+    history_path: Path,
+    history_title: str,
+    api_key: str,
+    warnings: list[str],
+    usage_records: list[dict[str, object]],
+) -> str:
+    prompt_record = record_prompt(prompt, history_path)
+
+    input_messages = []
+    if settings.context_message.strip():
+        input_messages.append(
+            {"role": "user", "content": settings.context_message}
+        )
+    input_messages.extend(build_context([], prompt))
+    response = create_response(
+        api_key=api_key,
+        model=settings.model,
+        instructions=settings.instructions.strip(),
+        input=input_messages,
+        max_output_tokens=settings.max_output_tokens,
+        reasoning_effort=settings.reasoning_effort,
+        verbosity=settings.verbosity,
+    )
+    usage = {
+        **response_statistics(response),
+        "output_token_limit": settings.max_output_tokens,
+    }
+    usage_records.append(usage)
+    st.session_state[_AUTOMATIC_POPULATION_TOKEN_USAGE_KEY] = usage_records
+    if usage["status"] != "completed":
+        raise ValueError(
+            f"OpenAI response status: {usage['status']}; "
+            f"reason: {usage['incomplete_reason'] or 'unavailable'}."
+        )
+
+    answer = response.output_text.strip()
+    if not answer:
+        raise ValueError("OpenAI returned an empty response.")
+
+    try:
+        save_prompt_response(prompt_record.prompt_id, answer, history_path)
+    except (OSError, ValueError) as error:
+        warnings.append(
+            f"{history_title} response was generated, but its prompt history "
+            f"could not be updated: {error}"
+        )
+    return answer
+
+
+def _format_processing_duration(duration: float) -> str:
+    whole_seconds = max(0, int(duration))
+    hours, remainder = divmod(whole_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02}:{minutes:02}:{seconds:02}"
+
+
+def _current_question_flow() -> QuestionFlow:
+    original_context = st.session_state.get(
+        _CATEGORY_TWEAKER_INPUT_CATEGORY_CONTEXT_KEY
+    )
+    provided_context = st.session_state.get(_PROVIDED_CATEGORY_CONTEXT_KEY)
+    if (
+        not isinstance(original_context, tuple)
+        or len(original_context) != 2
+        or not isinstance(provided_context, tuple)
+        or len(provided_context) != 2
+        or any(
+            not isinstance(value, str) or not value.strip()
+            for value in (*original_context, *provided_context)
+        )
+    ):
+        raise ValueError(
+            "Generate and send a category through the Category Tweaker "
+            "before building its question flow."
+        )
+
+    questions = []
+    for question_number in range(1, QUESTION_COUNT + 1):
+        response = _latest_question_response(question_number)
+        if response is None:
+            raise ValueError(
+                f"Question {question_number}/5 has no GPT response yet."
+            )
+        questions.append(
+            parse_generated_question(response, question_number)
+        )
+
+    tweaker_performed = (
+        st.session_state.get(_CATEGORY_TWEAKER_OUTCOME_KEY) == "twisted"
+    )
+    if tweaker_performed:
+        question_type_groups: tuple[AnswerTypeGroup, ...] = ()
+        answer_types = None
+    else:
+        raw_groups = st.session_state.get(_PROVIDED_ANSWER_TYPE_GROUPS_KEY)
+        raw_answer_types = st.session_state.get(_PROVIDED_ANSWER_TYPES_KEY)
+        if (
+            not isinstance(raw_groups, tuple)
+            or not raw_groups
+            or any(
+                not isinstance(group, AnswerTypeGroup)
+                for group in raw_groups
+            )
+        ):
+            raise ValueError(
+                "Generated question-type groups are unavailable."
+            )
+        if (
+            not isinstance(raw_answer_types, (tuple, list))
+            or len(raw_answer_types) != QUESTION_COUNT
+            or any(
+                not isinstance(answer_type, str) or not answer_type.strip()
+                for answer_type in raw_answer_types
+            )
+        ):
+            raise ValueError("Five drawn answer types are required.")
+        question_type_groups = raw_groups
+        answer_types = tuple(raw_answer_types)
+
+    return QuestionFlow(
+        original_category=original_context[0],
+        level_1_hierarchy=provided_context[1],
+        category=provided_context[0],
+        tweaker_performed=tweaker_performed,
+        question_type_groups=question_type_groups,
+        answer_types=answer_types,
+        questions=tuple(questions),
+    )
+
+
+def _latest_question_response(question_number: int) -> str | None:
+    messages = st.session_state.get(
+        f"{_question_key_prefix(question_number)}_messages",
+        (),
+    )
+    if not isinstance(messages, (list, tuple)):
+        return None
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "assistant":
+            continue
+        content = message.get("content")
+        if isinstance(content, str) and content.strip():
+            return content
+    return None
+
+
+def _reset_generator_workflow() -> None:
+    for key in (_RESULTS_KEY, _CATEGORY_TO_PROVIDE_KEY):
+        st.session_state.pop(key, None)
+
+    for key in _AUTOMATIC_POPULATION_TRANSIENT_KEYS:
+        st.session_state.pop(key, None)
+
+    for question_number in range(1, QUESTION_COUNT + 1):
+        key_prefix = _question_key_prefix(question_number)
+        for suffix in (
+            "messages",
+            "error",
+            "send_message_pending",
+            "send_to_next_pending",
+            "reset_prompt_pending",
+        ):
+            st.session_state.pop(f"{key_prefix}_{suffix}", None)
+        st.session_state.pop(
+            _previous_questions_state_key(question_number),
+            None,
+        )
+
+    for key in (
+        _QUESTION_GENERATOR_EXPANDED_KEY,
+        _QUESTION_GRAPH_DOT_KEY,
+        _QUESTION_GRAPH_ERROR_KEY,
+        _CATEGORY_SAVE_STATUS_KEY,
+        _CATEGORY_SAVE_ERROR_KEY,
+    ):
+        st.session_state.pop(key, None)
+
+    _reset_category_tweaker_stage()
+    _reset_answer_type_stage()
+
+
 def _has_question_agent_conversation() -> bool:
-    return any(
+    if (
+        st.session_state.get(_AUTOMATIC_POPULATION_STATUS_KEY)
+        or st.session_state.get(_AUTOMATIC_POPULATION_ERROR_KEY)
+    ):
+        return False
+    if st.session_state.pop(
+        _AUTOMATIC_POPULATION_SUPPRESS_QUESTION_EXPANSION_KEY,
+        False,
+    ):
+        return False
+    return st.session_state.get(
+        _QUESTION_GENERATOR_EXPANDED_KEY,
+        False,
+    ) or any(
         st.session_state.get(
             f"{_question_key_prefix(question_number)}_messages"
         )
         for question_number in range(1, len(AGENT_MESSAGE_TEMPLATES) + 1)
     )
+
+
+def _mark_question_generator_as_expanded(_: str) -> None:
+    st.session_state[_QUESTION_GENERATOR_EXPANDED_KEY] = True
 
 
 def _initialise_question_generation_defaults() -> None:
@@ -516,7 +1232,7 @@ def _initialise_question_generation_defaults() -> None:
             _MODEL_CONTEXT_VALUE_KEY
         ]
 
-    if st.session_state.get(_AGENT_MESSAGE_TEMPLATE_VERSION_KEY) != 4:
+    if st.session_state.get(_AGENT_MESSAGE_TEMPLATE_VERSION_KEY) != 6:
         for question_number in range(1, len(AGENT_MESSAGE_TEMPLATES) + 1):
             draft_key = f"{_question_key_prefix(question_number)}_input_draft"
             existing_draft = st.session_state.get(draft_key)
@@ -524,12 +1240,24 @@ def _initialise_question_generation_defaults() -> None:
                 existing_draft is None
                 or existing_draft
                 == LEGACY_DEFAULT_QUESTION_GENERATION_PROMPT
+                or (
+                    "Twórz wyłącznie pytania o trudności" in existing_draft
+                    and "Skala odniesienia" not in existing_draft
+                )
             ):
                 st.session_state[draft_key] = _agent_message_for_question(
                     question_number
                 )
             else:
                 updated_draft = existing_draft
+                if (
+                    question_number == 1
+                    and "Poprzednie Pytania:" in updated_draft
+                ):
+                    updated_draft = updated_draft.split(
+                        "Poprzednie Pytania:",
+                        maxsplit=1,
+                    )[0].rstrip()
                 if (
                     question_number > 1
                     and "Poprzednie Pytania:" not in updated_draft
@@ -553,7 +1281,7 @@ def _initialise_question_generation_defaults() -> None:
                 if "Dodatkowa zasada:" not in updated_draft:
                     updated_draft = _ensure_type_of_answer_field(updated_draft)
                 st.session_state[draft_key] = updated_draft
-        st.session_state[_AGENT_MESSAGE_TEMPLATE_VERSION_KEY] = 4
+        st.session_state[_AGENT_MESSAGE_TEMPLATE_VERSION_KEY] = 6
 
 
 def _remember_model_context() -> None:
@@ -974,21 +1702,10 @@ def _question_key_prefix(question_number: int) -> str:
 
 
 def _agent_message_for_question(question_number: int) -> str:
-    template = AGENT_MESSAGE_TEMPLATES[question_number - 1]
-    generated_category = st.session_state.get(_PROVIDED_CATEGORY_KEY)
-    if generated_category:
-        template = template.replace(
-            GENERATED_CATEGORY_PLACEHOLDER,
-            generated_category,
-        )
-    if question_number > 1:
-        template = template.replace(
-            PREVIOUS_QUESTIONS_PLACEHOLDER,
-            _previous_questions_text(question_number),
-        )
     twist_guidance = st.session_state.get(
         _PROVIDED_CATEGORY_TWIST_CONTEXT_KEY
     )
+    twist_constraints = None
     if isinstance(twist_guidance, dict):
         twist_constraints = (
             f"Dodatkowa zasada: {twist_guidance['zasada']}\n"
@@ -998,17 +1715,68 @@ def _agent_message_for_question(question_number: int) -> str:
                 ensure_ascii=False,
             )
         )
+    answer_types = st.session_state.get(_PROVIDED_ANSWER_TYPES_KEY, ())
+    answer_type = (
+        answer_types[question_number - 1]
+        if len(answer_types) >= question_number
+        else None
+    )
+    samples = st.session_state.get(_CALIBRATION_LADDER_SAMPLES_KEY, {})
+    return _build_question_agent_message(
+        question_number,
+        generated_category=st.session_state.get(_PROVIDED_CATEGORY_KEY),
+        answer_type=answer_type,
+        previous_questions=st.session_state.get(
+            _previous_questions_state_key(question_number),
+            (),
+        ),
+        calibration_ladders=samples.get(question_number),
+        twist_constraints=twist_constraints,
+    )
+
+
+def _build_question_agent_message(
+    question_number: int,
+    *,
+    generated_category: str | None,
+    answer_type: str | None,
+    previous_questions: list[object] | tuple[object, ...],
+    calibration_ladders: tuple[CalibrationLadder, ...] | None,
+    twist_constraints: str | None,
+) -> str:
+    template = AGENT_MESSAGE_TEMPLATES[question_number - 1]
+    if generated_category:
         template = template.replace(
+            GENERATED_CATEGORY_PLACEHOLDER,
+            generated_category,
+        )
+    template = template.replace(
+        PREVIOUS_QUESTIONS_PLACEHOLDER,
+        _format_previous_questions(previous_questions),
+    )
+    ladder_text = (
+        CALIBRATION_LADDERS_PLACEHOLDER
+        if calibration_ladders is None
+        else json.dumps(
+            [ladder.as_prompt_value() for ladder in calibration_ladders],
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
+    template = template.replace(
+        CALIBRATION_LADDERS_PLACEHOLDER,
+        ladder_text,
+    )
+    if twist_constraints is not None:
+        return template.replace(
             f"Typ Odpowiedzi: {TYPE_OF_ANSWER_PLACEHOLDER}",
             twist_constraints,
         )
-    else:
-        answer_types = st.session_state.get(_PROVIDED_ANSWER_TYPES_KEY, ())
-        if len(answer_types) >= question_number:
-            template = template.replace(
-                TYPE_OF_ANSWER_PLACEHOLDER,
-                answer_types[question_number - 1],
-            )
+    if answer_type is not None:
+        template = template.replace(
+            TYPE_OF_ANSWER_PLACEHOLDER,
+            answer_type,
+        )
     return template
 
 
@@ -1028,9 +1796,32 @@ def _previous_questions_text(question_number: int) -> str:
         _previous_questions_state_key(question_number),
         (),
     )
+    return _format_previous_questions(previous_questions)
+
+
+def _format_previous_questions(
+    previous_questions: list[object] | tuple[object, ...],
+) -> str:
     if not previous_questions:
         return PREVIOUS_QUESTIONS_PLACEHOLDER
     return json.dumps(previous_questions, ensure_ascii=False, indent=2)
+
+
+def _prepare_calibration_ladders(level_1_hierarchy: str) -> bool:
+    try:
+        samples = {
+            question_number: sample_calibration_ladders(level_1_hierarchy)
+            for question_number in range(1, len(AGENT_MESSAGE_TEMPLATES) + 1)
+        }
+    except (FileNotFoundError, ValueError, sqlite3.Error) as error:
+        st.session_state[_CALIBRATION_LADDER_ERROR_KEY] = (
+            f"Could not load calibration ladders: {error}"
+        )
+        return False
+
+    st.session_state[_CALIBRATION_LADDER_SAMPLES_KEY] = samples
+    st.session_state.pop(_CALIBRATION_LADDER_ERROR_KEY, None)
+    return True
 
 
 def _send_twisted_category_to_question_generators(
@@ -1051,6 +1842,8 @@ def _send_twisted_category_to_question_generators(
         return
 
     _reset_answer_type_stage()
+    if not _prepare_calibration_ladders(category_context[1]):
+        return
     st.session_state[_PROVIDED_CATEGORY_KEY] = category_context[0]
     st.session_state[_PROVIDED_CATEGORY_CONTEXT_KEY] = category_context
     st.session_state[_PROVIDED_CATEGORY_TWIST_CONTEXT_KEY] = twist_guidance
@@ -1091,6 +1884,8 @@ def _reset_answer_type_stage() -> None:
         _TYPE_ANSWER_GENERATOR_ERROR_KEY,
         _TYPE_ANSWER_ASSIGNMENT_STATUS_KEY,
         _CATEGORY_TO_TYPE_ANSWER_GENERATOR_SENT_KEY,
+        _CALIBRATION_LADDER_SAMPLES_KEY,
+        _CALIBRATION_LADDER_ERROR_KEY,
     ):
         st.session_state.pop(key, None)
     st.session_state[f"{_TYPE_ANSWER_GENERATOR_PREFIX}_messages"] = []
@@ -1120,7 +1915,10 @@ def _reset_category_tweaker_stage() -> None:
     st.session_state.pop(_CATEGORY_TWEAKER_INPUT_CATEGORY_CONTEXT_KEY, None)
     st.session_state[f"{_CATEGORY_TWEAKER_PREFIX}_messages"] = []
     st.session_state.pop(_CATEGORY_TWEAKER_SEND_PENDING_KEY, None)
-    st.session_state.pop(f"{_CATEGORY_TWEAKER_PREFIX}_input_draft", None)
+    st.session_state.pop(
+        f"{_CATEGORY_TWEAKER_PREFIX}_input_draft",
+        None,
+    )
     st.session_state.pop(
         f"{_CATEGORY_TWEAKER_PREFIX}_reset_prompt_pending",
         None,
@@ -1173,7 +1971,7 @@ def _render_category_tweaker() -> None:
             "Probability of applying a category twist",
             min_value=0.0,
             max_value=1.0,
-            value=0.5,
+            value=0.0,
             step=0.01,
             format="%.2f",
             key=_CATEGORY_TWEAKER_PROBABILITY_KEY,
@@ -1325,7 +2123,7 @@ def _perform_category_twist() -> None:
 
     probability = st.session_state.get(
         _CATEGORY_TWEAKER_PROBABILITY_KEY,
-        0.5,
+        0.0,
     )
     if (
         isinstance(probability, bool)
@@ -1595,6 +2393,68 @@ def _render_conversation_token_summaries(key_prefix: str) -> None:
         )
 
 
+def _render_category_token_summary(
+    usage_records: list[dict[str, object]] | None = None,
+) -> None:
+    if usage_records is None:
+        key_prefixes = (
+            _CATEGORY_TWEAKER_PREFIX,
+            _TYPE_ANSWER_GENERATOR_PREFIX,
+            *(
+                _question_key_prefix(question_number)
+                for question_number in range(1, QUESTION_COUNT + 1)
+            ),
+        )
+        usage_records = []
+        for key_prefix in key_prefixes:
+            messages = st.session_state.get(f"{key_prefix}_messages", ())
+            if not isinstance(messages, (list, tuple)):
+                continue
+            for message in messages:
+                if not isinstance(message, dict):
+                    continue
+                usage = message.get("usage")
+                if isinstance(usage, dict):
+                    usage_records.append(usage)
+
+    if not usage_records:
+        st.caption("Token usage unavailable: no usage data was recorded.")
+        return
+
+    def total_for(field: str) -> int | None:
+        values = [usage.get(field) for usage in usage_records]
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value < 0
+            for value in values
+        ):
+            return None
+        return sum(values)
+
+    input_tokens = total_for("input_tokens")
+    output_tokens = total_for("output_tokens")
+    reasoning_tokens = total_for("reasoning_tokens")
+    total_tokens = (
+        input_tokens + output_tokens
+        if input_tokens is not None and output_tokens is not None
+        else None
+    )
+
+    def display(value: int | None) -> str:
+        return str(value) if value is not None else "unavailable"
+
+    st.markdown("**Token usage for this category**")
+    st.metric("Total tokens (input + output)", display(total_tokens))
+    st.caption(
+        f"Input: {display(input_tokens)} · "
+        f"Output: {display(output_tokens)} · "
+        f"Reasoning: {display(reasoning_tokens)} "
+        f"(included in output) · "
+        f"Usage entries: {len(usage_records)}"
+    )
+
+
 def _render_drawn_answer_types() -> None:
     error = st.session_state.pop(_TYPE_ANSWER_GENERATOR_ERROR_KEY, None)
     if error:
@@ -1709,6 +2569,8 @@ def _send_drawn_types_to_question_generators() -> None:
         )
         return
 
+    if not _prepare_calibration_ladders(category_context[1]):
+        return
     st.session_state[_PROVIDED_CATEGORY_KEY] = category_context[0]
     st.session_state[_PROVIDED_CATEGORY_CONTEXT_KEY] = category_context
     st.session_state[_PROVIDED_ANSWER_TYPES_KEY] = answer_types
@@ -1735,11 +2597,14 @@ def _clear_question_agent_history(
     clear_prompt_history(history_path)
     key_prefix = _question_key_prefix(question_number)
     st.session_state.pop(_previous_questions_state_key(question_number), None)
+    st.session_state.pop(_QUESTION_GENERATOR_EXPANDED_KEY, None)
     st.session_state[f"{key_prefix}_reset_prompt_pending"] = True
     st.session_state.pop(f"{key_prefix}_error", None)
 
 
-def _send_questions_to_next_bot(question_number: int) -> None:
+def _send_questions_to_next_bot(
+    question_number: int,
+) -> None:
     if question_number >= len(AGENT_MESSAGE_TEMPLATES):
         return
 
@@ -1760,14 +2625,10 @@ def _send_questions_to_next_bot(question_number: int) -> None:
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
-        try:
-            parsed_output = json.loads(content)
-        except json.JSONDecodeError:
-            parsed_output = content
-        if isinstance(parsed_output, list):
-            previous_questions.extend(parsed_output)
-        else:
-            previous_questions.append(parsed_output)
+        previous_questions = _append_question_response(
+            previous_questions,
+            content,
+        )
         new_question_count += 1
 
     if not new_question_count:
@@ -1783,6 +2644,21 @@ def _send_questions_to_next_bot(question_number: int) -> None:
         next_question_number
     )
     st.session_state[f"{next_key_prefix}_send_to_next_pending"] = True
+
+
+def _append_question_response(
+    previous_questions: list[object],
+    content: str,
+) -> list[object]:
+    try:
+        parsed_output = json.loads(content)
+    except json.JSONDecodeError:
+        parsed_output = content
+    if isinstance(parsed_output, list):
+        previous_questions.extend(parsed_output)
+    else:
+        previous_questions.append(parsed_output)
+    return previous_questions
 
 
 def _save_category_count() -> None:

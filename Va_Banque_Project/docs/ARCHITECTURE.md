@@ -15,9 +15,14 @@
   and reruns never import from or require source spreadsheets/CSVs. Runtime
   features query their SQLite databases. When an app workflow changes data, its
   human-readable CSV export in `data/` is updated with the database write.
-- Engines → Vabanque Engine queries `vabanque_domains.sqlite3` and
+- Engines → Vabanque Engine v1 queries `vabanque_domains.sqlite3` and
   `vabanque_question_types.sqlite3`, imported from their repository-root CSV
-  sources. Domain records retain parent-domain IDs for level-by-level lookup.
+  sources, and `calibration_ladders.sqlite3`, imported from
+  `data/calibration_ladders.xlsx`. Domain records retain parent-domain IDs for
+  level-by-level lookup. When a category is sent to the question agents, each
+  agent independently samples up to ten unique calibration rows, excluding
+  the original level-1 category, and receives the examples as JSON in its
+  difficulty-specific prompt.
   Phase 1 initializes level-1 probabilities proportionally from each root
   domain's imported `waga` and keeps edited weights and descent probabilities
   in session state; generation samples unique level-1 domains and conditionally
@@ -70,6 +75,83 @@
   Clearing an agent conversation also clears its prompt history and incoming
   `Poprzednie Pytania` state. Category transfers to the tweaker or question
   agents display an adjacent success indicator after sending.
+  After Question 5/5 responds, the user can save the final category and five
+  clue/answer JSON records in level-specific columns in
+  `data/databases/vabanque_saved_categories.sqlite3`; each save updates
+  `data/vabanque_saved_categories.csv` in the same operation. The Question
+  graph expander renders the category, tweaker, answer-type groups and draws,
+  and five generated questions only after “Generate question flow” is clicked.
+  Beneath the graph, aggregate token usage reports recorded input, output,
+  reasoning, and total counts across the tweaker, answer-type generator, and
+  five question agents; reasoning is included in output and total is input plus
+  output.
+  “Clear generator” resets the in-progress category, agent conversations,
+  graph, and type/tweaker results without deleting saved categories or prompt
+  history.
+  The Automatic Population container chooses current, equal, default, or
+  freshly randomized Level 1 weights and shared Level 2/3 descent
+  probabilities. Its single action skips the tweaker, generates answer types
+  and independent calibration samples, runs the five question agents in order
+  while passing previous responses forward, saves the completed category, and
+  records processing time. Its response chaining stays local to the automatic
+  run and its token records use automatic-specific state; it does not write
+  manual-agent conversations, drafts, or previous-question state. Automatic
+  results, including the graph and token summary, are rendered inside that
+  container; “Clear generator” is directly below it, and automatic completion
+  keeps the manual output expanders closed. The final sidebar “Saved Category
+  Inventory” expander presents a button for each saved category; each button
+  opens a detail dialog with its hierarchy and five clue/answer pairs.
+- Engines → Vabanque Engine v2 reads the 1,876 category-distribution records
+  from `data/databases/vabanque_answer_class_distributions.sqlite3`. Its
+  explicit importer validates the source hierarchy against the V1 domain CSV
+  and adds that file's `waga` values as
+  `waga_prawdopodobienstwa_wylosowania`; only Level-1 weights initialize from
+  that column. Level-2 and Level-3 descent probabilities remain user-adjustable
+  sliders. After Phase 1, users can send a selected category to the V2 Type of
+  Answers Generator, whose prompt reads `domain_path`, `ocena`, and `rozklad`
+  from the same database. This generator has independent Streamlit state,
+  prompt history, and Model Context version history initialized from the
+  repository-root `prompt_b.txt`; it can generate answer-type groups and draw
+  five answer types. Sending a category displays a success notification.
+  “Validate and send” checks the returned JSON against the nested group
+  and type schema, requiring positive integer weights that sum to 100 at each
+  level and forms from the 15-value dictionary. Invalid output triggers up to
+  two automatic regeneration attempts with validation feedback. Raw responses,
+  including the model's `analysis` field, are appended to
+  `data/vabanque_engine_v2_type_generation_log.jsonl`; only validated groups
+  are persisted by `domain_id` in the
+  app-independent `data/types_db.json` static data file, which Clear generator
+  never changes. Validated pools are drawn and sent to the five question
+  agents. Their five prompt panels remain visible before types arrive, with
+  sending disabled until the category and five draws are available. The five
+  V2 question agents share a versioned system-context
+  prefix loaded from repository-root `prompt_generatora_pytań.txt`; their
+  dynamic category, perspective, answer type, difficulty, calibration ladder,
+  and previous-question text is sent in each user message. Each agent samples
+  up to ten unique calibration rows, excluding rows whose mapped root matches
+  the current level-1 domain ID and distributing the sample across available
+  roots; previous questions
+  default to answers plus short topics. Agent prompt histories and chat state
+  are separate per agent. Valid generated questions are appended to
+  `data/vabanque_engine_v2_question_log.jsonl`; the
+  `scripts/report_v2_answer_class_distribution.py` script compares logged
+  classes with `rozklad_json` for a selected `domain_id`, and reports
+  unclassified answer types rather than silently assigning them. Clear
+  generator clears only the V2 in-progress session data, preserving the
+  static type database and prompt/context histories. After Question 5/5
+  finishes, users can save the five clue/answer pairs to the shared V1 saved
+  category SQLite database and CSV export, or generate the horizontal question
+  graph on demand. The V2 graph omits the V1 tweaker stage and includes each
+  question's `Perspektywa` from its agent message alongside category, type,
+  clue, and answer. Manual graph output includes accumulated input, output,
+  reasoning, and total tokens.
+  V2 Automatic Population supports current, equal, default, or random Level-1
+  weights and shared Level-2/3 descent probabilities. It generates and
+  validates answer types, runs the five question agents sequentially with
+  independent calibration samples, saves the category to the shared inventory,
+  and displays its graph, token summary, warnings, and processing time inside
+  its own container. Its run state remains separate from manual agent
+  conversations. The page entry point is `pages/vabanque_engine_v2.py`.
 - Chemical Elements Table imports the `elements_database.xlsx` workbook into
   `data/databases/elements_database.sqlite3` through its explicit importer.
   The importer preserves worksheet columns, adds verified primary/foreign keys

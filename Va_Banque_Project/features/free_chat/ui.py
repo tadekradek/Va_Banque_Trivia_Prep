@@ -143,6 +143,7 @@ def render(
     show_title: bool = True,
     show_send_button: bool = True,
     show_messages: bool = True,
+    show_user_messages: bool = True,
     clear_conversation_label: str = "Clear conversation",
     on_clear_conversation: Callable[[], None] | None = None,
     on_send_to_next: Callable[[], None] | None = None,
@@ -200,6 +201,8 @@ def render(
             st.error(error_message)
         if show_messages:
             for message in messages:
+                if not show_user_messages and message.get("role") == "user":
+                    continue
                 with st.chat_message(message["role"]):
                     st.write(message["content"])
                     usage = message.get("usage")

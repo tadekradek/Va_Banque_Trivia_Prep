@@ -39,6 +39,28 @@ def initial_weights(domain_ids: tuple[str, ...]) -> dict[str, float]:
     }
 
 
+def random_level1_weights(
+    domain_ids: tuple[str, ...],
+    *,
+    rng: Random | None = None,
+) -> dict[str, float]:
+    if not domain_ids:
+        raise ValueError("At least one level-1 domain is required.")
+    if len(set(domain_ids)) != len(domain_ids):
+        raise ValueError("Level-1 domain IDs must be unique.")
+
+    random_source = rng if rng is not None else Random()
+    raw_weights = {
+        domain_id: random_source.random() + 1e-12
+        for domain_id in domain_ids
+    }
+    total_weight = math.fsum(raw_weights.values())
+    return {
+        domain_id: weight / total_weight
+        for domain_id, weight in raw_weights.items()
+    }
+
+
 def default_level1_weights(
     level1_domains: tuple[Domain, ...],
 ) -> dict[str, float]:

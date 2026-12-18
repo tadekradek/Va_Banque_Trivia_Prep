@@ -17,6 +17,7 @@ from features.vabanque_engine.context_history import (
     add_model_context_version,
     load_model_context_history,
 )
+from features.vabanque_engine.calibration_ladders import CalibrationLadder
 from features.vabanque_engine import ui
 from features.vabanque_engine.data import (
     Domain,
@@ -28,6 +29,7 @@ from features.vabanque_engine.data import (
 from features.vabanque_engine.generation import (
     default_level1_weights,
     generate_categories,
+    random_level1_weights,
     rebalance_weights,
 )
 from shared.tabular_database import import_csv
@@ -120,6 +122,19 @@ def test_default_level1_weights_follow_waga_proportionally():
         "C": 0.0,
     }
     assert sum(weights.values()) == pytest.approx(1.0)
+
+
+def test_random_level1_weights_are_reproducible_and_normalized():
+    domain_ids = ("A", "B", "C")
+
+    weights = random_level1_weights(domain_ids, rng=Random(10))
+
+    assert weights == random_level1_weights(domain_ids, rng=Random(10))
+    assert all(weight > 0 for weight in weights.values())
+    assert sum(weights.values()) == pytest.approx(1.0)
+    assert weights != pytest.approx(
+        {"A": 1 / 3, "B": 1 / 3, "C": 1 / 3}
+    )
 
 
 @pytest.mark.parametrize(
@@ -287,6 +302,24 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         "load_question_types",
         lambda: question_types,
     )
+    calibration_sample_calls = []
+
+    def fake_sample_calibration_ladders(level_1_hierarchy):
+        calibration_sample_calls.append(level_1_hierarchy)
+        sample_number = len(calibration_sample_calls)
+        return (
+            CalibrationLadder(
+                level_1_hierarchy,
+                f"Sample {sample_number}",
+                ("Level 1", "Level 2", "Level 3", "Level 4", "Level 5"),
+            ),
+        )
+
+    monkeypatch.setattr(
+        ui,
+        "sample_calibration_ladders",
+        fake_sample_calibration_ladders,
+    )
     model_outputs = iter(
         (
             '{"status":"bez_twistu","powod":"No applicable twist."}',
@@ -388,7 +421,7 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         .run()
     )
     assert not app.exception
-    assert app.title[0].value == "Vabanque Engine"
+    assert app.title[0].value == "Vabanque Engine v1"
     assert [
         subheader.value
         for subheader in app.subheader
@@ -636,6 +669,7 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         for slider in app.slider
         if slider.key == "vabanque_engine_category_tweaker_probability"
     )
+    assert probability_slider.value == 0.0
     probability_slider.set_value(1.0)
     app.run()
     next(
@@ -821,6 +855,9 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
     assert provided_category_context[1] in {"Category A", "Category B"}
     assert len(provided_answer_types) == 5
     assert len(provided_answer_type_draws) == 5
+    assert len(calibration_sample_calls) == 5
+    assert len(set(calibration_sample_calls)) == 1
+    assert calibration_sample_calls[0] == provided_category_context[1]
     assert {group.name for group in provided_groups} == {"Names", "Numbers"}
     for question_number in range(1, 6):
         draft = app.session_state[
@@ -833,6 +870,7 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
             f"Typ Odpowiedzi: {provided_answer_types[question_number - 1]}"
             in draft
         )
+        assert f'"category": "Sample {question_number}"' in draft
     app.session_state["vabanque_question_generation_gpt_messages"] = [
         {
             "role": "assistant",
@@ -927,7 +965,7 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         ui._previous_questions_state_key(2) not in app.session_state
     )
     assert (
-        "Poprzednie Pytania: {previous_questions}"
+        "Poprzednie Pytania:\n{{previous_questions}}"
         in app.session_state[f"{question_2_key_prefix}_input_draft"]
     )
     assert cleared_history_paths[-1].name == (
@@ -943,6 +981,24 @@ def test_twisted_category_bypasses_type_answer_generator(monkeypatch):
     )
     monkeypatch.setattr(ui, "load_domains", lambda: domains)
     monkeypatch.setattr(ui, "load_question_types", lambda: question_types)
+    calibration_sample_calls = []
+
+    def fake_sample_calibration_ladders(level_1_hierarchy):
+        calibration_sample_calls.append(level_1_hierarchy)
+        sample_number = len(calibration_sample_calls)
+        return (
+            CalibrationLadder(
+                level_1_hierarchy,
+                f"Twist sample {sample_number}",
+                ("Level 1", "Level 2", "Level 3", "Level 4", "Level 5"),
+            ),
+        )
+
+    monkeypatch.setattr(
+        ui,
+        "sample_calibration_ladders",
+        fake_sample_calibration_ladders,
+    )
     twist_response = (
         '{"status":"ok","kategoria":"Twisted category",'
         '"dla_generatora":{"zasada":"Every answer starts with M.",'
@@ -1033,6 +1089,7 @@ def test_twisted_category_bypasses_type_answer_generator(monkeypatch):
     )
     assert "vabanque_engine_type_answer_category_context" not in app.session_state
     assert "vabanque_engine_provided_answer_types" not in app.session_state
+    assert calibration_sample_calls == ["Category A"] * 5
     for question_number in range(1, 6):
         draft = app.session_state[
             f"{ui._question_key_prefix(question_number)}_input_draft"
@@ -1044,6 +1101,7 @@ def test_twisted_category_bypasses_type_answer_generator(monkeypatch):
             in draft
         )
         assert "Typ Odpowiedzi:" not in draft
+        assert f'"category": "Twist sample {question_number}"' in draft
     question_context = app.session_state[
         "vabanque_question_generation_gpt_model_context"
     ]
@@ -1118,3 +1176,85 @@ with st.expander(
 
     assert not app.exception
     assert app.expander[0].proto.expanded
+
+
+def test_first_question_agent_stays_open_and_hides_user_message(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setattr(free_chat_ui, "load_dotenv", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        free_chat_ui,
+        "record_prompt",
+        lambda *_args: SimpleNamespace(prompt_id="test"),
+    )
+    monkeypatch.setattr(
+        free_chat_ui,
+        "save_prompt_response",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(
+        free_chat_ui,
+        "create_response",
+        lambda **_kwargs: SimpleNamespace(
+            status="completed",
+            incomplete_details=None,
+            output_text='{"clue":"Generated clue","answer":"Generated answer"}',
+            usage=SimpleNamespace(
+                input_tokens=1,
+                output_tokens=1,
+                output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+            ),
+        ),
+    )
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    history_path = tmp_path / "question-1-history.json"
+    app = AppTest.from_string(
+        f"""
+import streamlit as st
+from pathlib import Path
+from features.free_chat.ui import OpenAIChatSettings, render
+from features.vabanque_engine.ui import _has_question_agent_conversation
+from features.vabanque_engine.ui import _mark_question_generator_as_expanded
+
+with st.expander(
+    "Question Generator GPT",
+    expanded=_has_question_agent_conversation(),
+):
+    render(
+        title="Question 1/5",
+        key_prefix="test_question_agent",
+        default_prompt="Agent prompt that should not appear in chat",
+        history_path=Path(r"{history_path}"),
+        history_title="Question 1/5",
+        settings=OpenAIChatSettings(
+            model="gpt-4o-mini",
+            max_output_tokens=1000,
+            reasoning_effort="",
+            verbosity="",
+            instructions="",
+            context_message="",
+        ),
+        show_user_messages=False,
+        on_response=_mark_question_generator_as_expanded,
+    )
+"""
+    ).run()
+
+    assert not app.exception
+    assert not app.expander[0].proto.expanded
+    next(
+        button
+        for button in app.button
+        if button.key == "test_question_agent_send"
+    ).click().run()
+
+    assert not app.exception
+    assert app.expander[0].proto.expanded
+    assert [message.name for message in app.chat_message] == ["assistant"]
+    displayed_markdown = [element.value for element in app.markdown]
+    assert any("Generated answer" in value for value in displayed_markdown)
+    assert not any(
+        "Agent prompt that should not appear in chat" in value
+        for value in displayed_markdown
+    )

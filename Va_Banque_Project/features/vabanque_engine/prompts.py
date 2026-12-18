@@ -13,8 +13,9 @@ Różnorodność: Wszystkie pytania w kategorii muszą tworzyć spójną całoś
 Jednoznaczność: Każde pytanie musi prowadzić do jednej, konkretnej i bezspornej odpowiedzi. Unikaj odpowiedzi obejmujących zakresy, przybliżenia, listy możliwości lub kilka równorzędnych wariantów."""
 
 GENERATED_CATEGORY_PLACEHOLDER = "{{generated_category}}"
-PREVIOUS_QUESTIONS_PLACEHOLDER = "{previous_questions}"
+PREVIOUS_QUESTIONS_PLACEHOLDER = "{{previous_questions}}"
 TYPE_OF_ANSWER_PLACEHOLDER = "{{type_of_answer}}"
+CALIBRATION_LADDERS_PLACEHOLDER = "{{calibration_ladders}}"
 TYPE_ANSWER_GENERATION_PROMPT_TEMPLATE = "Kategoria: {{generated_category}}"
 PREVIOUS_QUESTIONS_CONTEXT_REMINDER = (
     "Przed utworzeniem każdej nowej wskazówki dokładnie przeanalizuj "
@@ -79,26 +80,44 @@ Jeśli wiadomość zawiera pola „Dodatkowa zasada” i „Zakazy”, zastosuj 
 AGENT_MESSAGE_TEMPLATES = (
     """Kategoria: {{generated_category}}
 Typ Odpowiedzi: {{type_of_answer}}
+Poziom trudności: 1/5 – najbardziej podstawowe, powszechnie znane informacje z kategorii; odpowiedź oczywista dla przeciętnego uczestnika teleturnieju z podstawową wiedzą ogólną. Unikaj wiedzy specjalistycznej.
 
-Twórz wyłącznie pytania o trudności 1/5. Mają dotyczyć najbardziej podstawowych, powszechnie znanych informacji z danej kategorii. Odpowiedzi powinny być oczywiste dla przeciętnego uczestnika teleturnieju posiadającego podstawową wiedzę ogólną. Unikaj pytań wymagających specjalistycznej wiedzy.""",
+Skala odniesienia (przykłady skali rozpoznawalności, nie wzór stylu):
+{{calibration_ladders}}""",
     """Kategoria: {{generated_category}}
-Poprzednie Pytania: {previous_questions}
 Typ Odpowiedzi: {{type_of_answer}}
+Poziom trudności: 2/5 – dobrze znane informacje z kategorii; odpowiedź znana większości osób z dobrą wiedzą ogólną, ale nie tak oczywista jak na poziomie 1. Wybieraj znane encje lub popularne fakty, unikaj wiedzy specjalistycznej.
 
-Twórz wyłącznie pytania o trudności 2/5. Mają dotyczyć dobrze znanych faktów i informacji, które powinien kojarzyć uczestnik posiadający solidną wiedzę ogólną. Pytania nie powinny być banalne, ale nie powinny też wymagać szczegółowej znajomości tematu.""",
+Skala odniesienia (przykłady skali rozpoznawalności, nie wzór stylu):
+{{calibration_ladders}}
+
+Poprzednie Pytania:
+{{previous_questions}}""",
     """Kategoria: {{generated_category}}
-Poprzednie Pytania: {previous_questions}
 Typ Odpowiedzi: {{type_of_answer}}
+Poziom trudności: 3/5 – średni poziom teleturniejowy; odpowiedź zna osoba, która regularnie ogląda teleturnieje lub interesuje się tematem. Wybieraj encje lub fakty znane tylko częściowo, ale bez wiedzy specjalistycznej.
 
-Twórz wyłącznie pytania o trudności 3/5. Powinny wymagać dobrej znajomości kategorii, kojarzenia faktów i nieco bardziej szczegółowej wiedzy. To poziom solidnego gracza teleturniejowego, który zna temat lepiej niż przeciętny uczestnik, ale nie jest ekspertem.""",
+Skala odniesienia (przykłady skali rozpoznawalności, nie wzór stylu):
+{{calibration_ladders}}
+
+Poprzednie Pytania:
+{{previous_questions}}""",
     """Kategoria: {{generated_category}}
-Poprzednie Pytania: {previous_questions}
 Typ Odpowiedzi: {{type_of_answer}}
+Poziom trudności: 4/5 – trudniejszy poziom; odpowiedź zna osoba dobrze obeznana z dziedziną, ale nadal w zasięgu erudyty. Wybieraj mniej oczywiste encje lub mniej znane fakty o znanych encjach, bez wiedzy akademickiej i niszowej.
 
-Twórz wyłącznie pytania o trudności 4/5. Powinny dotyczyć mniej oczywistych faktów, szczegółów i powiązań w obrębie kategorii. Wymagaj szerokiej wiedzy i dobrego rozeznania w temacie. Nadal jednak muszą być w zasięgu bardzo dobrego gracza teleturniejowego, bez konieczności posiadania wiedzy eksperckiej.""",
+Skala odniesienia (przykłady skali rozpoznawalności, nie wzór stylu):
+{{calibration_ladders}}
+
+Poprzednie Pytania:
+{{previous_questions}}""",
     """Kategoria: {{generated_category}}
-Poprzednie Pytania: {previous_questions}
 Typ Odpowiedzi: {{type_of_answer}}
+Poziom trudności: 5/5 – pytania dla doświadczonych graczy teleturniejowych; mniej oczywista encja lub fakt, który zna tylko ktoś bardzo dobrze obeznany z kategorią. Nadal musi być możliwy do znania przez erudytę: bez wiedzy specjalistycznej, akademickiej i nadmiernie niszowej.
 
-Twórz wyłącznie pytania o trudności 5/5. Mają być największym wyzwaniem w danej kategorii, wymagać bardzo dobrej znajomości tematu, kojarzenia mniej oczywistych faktów i szczegółów. Nie przekraczaj jednak granicy wiedzy eksperckiej lub niszowej. Nawet najtrudniejsze pytania muszą być realnie rozwiązywalne przez wybitnego gracza teleturniejowego.""",
+Skala odniesienia (przykłady skali rozpoznawalności, nie wzór stylu):
+{{calibration_ladders}}
+
+Poprzednie Pytania:
+{{previous_questions}}""",
 )
