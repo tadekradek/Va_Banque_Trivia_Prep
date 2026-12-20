@@ -31,6 +31,35 @@ load_dotenv(PROJECT_DIR / ".env")
 load_dotenv(PROJECT_DIR.parent / ".env")
 
 
+def _websocket_safe_state(state: dict[str, Any]) -> dict[str, Any]:
+    safe_state = dict(state)
+    safe_state.pop("answer_text", None)
+    safe_state["answer_revealed"] = False
+    if not safe_state.get("question_revealed"):
+        safe_state["question_text"] = ""
+
+    selected_question = safe_state.get("selected_question")
+    if isinstance(selected_question, dict):
+        selected_question = dict(selected_question)
+        selected_question.pop("answer_text", None)
+        selected_question.pop("question_text", None)
+        safe_state["selected_question"] = selected_question
+
+    categories = safe_state.get("quiz_categories")
+    if isinstance(categories, list):
+        safe_state["quiz_categories"] = [
+            {
+                key: value
+                for key, value in category.items()
+                if key != "questions"
+            }
+            if isinstance(category, dict)
+            else category
+            for category in categories
+        ]
+    return safe_state
+
+
 class HostCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -44,6 +73,7 @@ class DisplayConnections:
         self._connections: dict[str, set[WebSocket]] = {
             "question": set(),
             "scoreboard": set(),
+            "animation": set(),
             "controller": set(),
         }
 
@@ -56,7 +86,11 @@ class DisplayConnections:
             state_version=game_state.state_version,
             event_type="STATE_SYNC",
             command_id=None,
-            payload={"state": game_state_to_dict(game_state)},
+            payload={
+                "state": _websocket_safe_state(
+                    game_state_to_dict(game_state)
+                )
+            },
         )
         try:
             await websocket.send_json(sync_event.to_dict())
@@ -67,10 +101,26 @@ class DisplayConnections:
         self._connections[display].discard(websocket)
 
     async def publish(self, event: dict[str, Any]) -> None:
+        event_payload = event.get("payload")
+        event_state = (
+            event_payload.get("state")
+            if isinstance(event_payload, dict)
+            else None
+        )
+        websocket_event = event
+        if isinstance(event_state, dict):
+            websocket_event = {
+                **event,
+                "payload": {
+                    **event_payload,
+                    "state": _websocket_safe_state(event_state),
+                },
+            }
+
         for display, connections in self._connections.items():
             for websocket in tuple(connections):
                 try:
-                    await websocket.send_json(event)
+                    await websocket.send_json(websocket_event)
                 except (WebSocketDisconnect, RuntimeError, OSError) as error:
                     self.disconnect(display, websocket)
                     LOGGER.info("Removed disconnected %s display: %s", display, error)
@@ -144,7 +194,10 @@ async def execute_command(command: HostCommand) -> dict[str, Any]:
 
 @app.get("/display/question", response_class=FileResponse)
 async def question_display() -> FileResponse:
-    return FileResponse(DISPLAY_DIR / "question.html")
+    return FileResponse(
+        DISPLAY_DIR / "question.html",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/display/scoreboard", response_class=FileResponse)
@@ -152,9 +205,17 @@ async def scoreboard_display() -> FileResponse:
     return FileResponse(DISPLAY_DIR / "scoreboard.html")
 
 
+@app.get("/display/animation", response_class=FileResponse)
+async def animation_display() -> FileResponse:
+    return FileResponse(
+        DISPLAY_DIR / "animation.html",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.websocket("/ws/{display}")
 async def display_websocket(websocket: WebSocket, display: str) -> None:
-    if display not in {"question", "scoreboard", "controller"}:
+    if display not in {"question", "scoreboard", "animation", "controller"}:
         await websocket.close(code=1008, reason="Unknown Vabanque display.")
         return
     await connections.connect(display, websocket)
@@ -168,10 +229,10 @@ async def display_websocket(websocket: WebSocket, display: str) -> None:
                     reason="Buzzer input must contain valid JSON.",
                 )
                 return
-            if display == "scoreboard":
+            if display in {"scoreboard", "animation"}:
                 await websocket.close(
                     code=1008,
-                    reason="The scoreboard display is read-only.",
+                    reason="This Vabanque display is read-only.",
                 )
                 return
             if (

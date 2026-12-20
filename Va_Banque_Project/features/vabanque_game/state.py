@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import re
 from typing import Literal, cast
 
@@ -39,6 +39,20 @@ class Question:
 
 
 @dataclass(frozen=True)
+class QuizQuestion:
+    clue: str
+    answer: str
+
+
+@dataclass(frozen=True)
+class QuizCategory:
+    source_record_id: int
+    category: str
+    level_1_hierarchy: str
+    questions: tuple[QuizQuestion, ...]
+
+
+@dataclass(frozen=True)
 class QuestionHistoryEntry:
     question_id: str
     round_number: int
@@ -51,6 +65,8 @@ class QuestionHistoryEntry:
 @dataclass(frozen=True)
 class GameState:
     status: GameStatus
+    game_id: str | None
+    board_animation_id: str | None
     current_round: int
     teams: tuple[Team, Team, Team]
     question_history: tuple[QuestionHistoryEntry, ...]
@@ -72,6 +88,8 @@ class GameState:
     question_display_full_screen: bool
     scoreboard_display_full_screen: bool
     state_version: int = 0
+    quiz_categories: tuple[QuizCategory, ...] = ()
+    used_category_record_ids: tuple[int, ...] = ()
 
     @property
     def started(self) -> bool:
@@ -94,7 +112,7 @@ class GameState:
         used_question_ids = set(self.used_question_ids)
         return tuple(
             question.question_id
-            for question in questions_for_round(self.current_round)
+            for question in questions_for_game_state(self)
             if question.question_id not in used_question_ids
         )
 
@@ -102,6 +120,8 @@ class GameState:
 def initial_game_state(*, state_version: int = 0) -> GameState:
     return GameState(
         status="not_started",
+        game_id=None,
+        board_animation_id=None,
         current_round=1,
         teams=(
             Team("team_1", PLAYERS[0]),
@@ -127,6 +147,8 @@ def initial_game_state(*, state_version: int = 0) -> GameState:
         question_display_full_screen=False,
         scoreboard_display_full_screen=False,
         state_version=state_version,
+        quiz_categories=(),
+        used_category_record_ids=(),
     )
 
 
@@ -181,6 +203,51 @@ def question_for_id(question_id: str) -> Question:
     ]
 
 
+def questions_for_game_state(
+    game_state: GameState,
+    round_number: int | None = None,
+) -> tuple[Question, ...]:
+    questions = questions_for_round(
+        game_state.current_round if round_number is None else round_number
+    )
+    if not game_state.quiz_categories:
+        return questions
+    if len(game_state.quiz_categories) != len(CATEGORIES):
+        raise ValueError("A Vabanque game must contain exactly six categories.")
+
+    return tuple(
+        replace(
+            question,
+            category=category.category,
+            question_text=category.questions[
+                question.question_number - 1
+            ].clue,
+            answer_text=category.questions[
+                question.question_number - 1
+            ].answer,
+        )
+        for question in questions
+        for category in (
+            game_state.quiz_categories[question.category_number - 1],
+        )
+    )
+
+
+def question_for_game_state(
+    game_state: GameState,
+    question_id: str,
+) -> Question:
+    base_question = question_for_id(question_id)
+    return questions_for_game_state(
+        game_state,
+        base_question.round_number,
+    )[
+        (base_question.category_number - 1) * QUESTIONS_PER_CATEGORY
+        + base_question.question_number
+        - 1
+    ]
+
+
 def game_state_to_dict(game_state: GameState) -> dict[str, object]:
     result = asdict(game_state)
     result["teams"] = [asdict(team) for team in game_state.teams]
@@ -194,13 +261,94 @@ def game_state_to_dict(game_state: GameState) -> dict[str, object]:
     )
     result["scores"] = list(game_state.scores)
     result["player_names"] = list(game_state.player_names)
+    result["quiz_categories"] = [
+        {
+            "source_record_id": category.source_record_id,
+            "category": category.category,
+            "level_1_hierarchy": category.level_1_hierarchy,
+            "questions": [
+                asdict(question) for question in category.questions
+            ],
+        }
+        for category in game_state.quiz_categories
+    ]
+    result["used_category_record_ids"] = list(
+        game_state.used_category_record_ids
+    )
     if game_state.selected_question_id is None:
         result["selected_question"] = None
     else:
         result["selected_question"] = asdict(
-            question_for_id(game_state.selected_question_id)
+            question_for_game_state(
+                game_state,
+                game_state.selected_question_id,
+            )
         )
     return result
+
+
+def _quiz_categories_from_value(
+    value: object,
+) -> tuple[QuizCategory, ...]:
+    if not isinstance(value, list):
+        raise ValueError("Vabanque categories must be a list.")
+    if not value:
+        return ()
+    if len(value) != len(CATEGORIES):
+        raise ValueError("A Vabanque game must contain exactly six categories.")
+
+    categories: list[QuizCategory] = []
+    seen_record_ids: set[int] = set()
+    for item in value:
+        if not isinstance(item, dict):
+            raise ValueError("Vabanque game contains an invalid category.")
+        record_id = item.get("source_record_id")
+        category_name = item.get("category")
+        hierarchy = item.get("level_1_hierarchy")
+        raw_questions = item.get("questions")
+        if (
+            isinstance(record_id, bool)
+            or not isinstance(record_id, int)
+            or record_id < 1
+            or record_id in seen_record_ids
+        ):
+            raise ValueError("Vabanque category records must have unique IDs.")
+        if not isinstance(category_name, str) or not category_name.strip():
+            raise ValueError("Vabanque categories must have a name.")
+        if not isinstance(hierarchy, str) or not hierarchy.strip():
+            raise ValueError("Vabanque categories must have a hierarchy.")
+        if (
+            not isinstance(raw_questions, list)
+            or len(raw_questions) != QUESTIONS_PER_CATEGORY
+        ):
+            raise ValueError(
+                "Each Vabanque category must contain five questions."
+            )
+
+        questions: list[QuizQuestion] = []
+        for raw_question in raw_questions:
+            if not isinstance(raw_question, dict):
+                raise ValueError(
+                    "Vabanque category contains an invalid question."
+                )
+            clue = raw_question.get("clue")
+            answer = raw_question.get("answer")
+            if not isinstance(clue, str) or not clue.strip():
+                raise ValueError("Vabanque questions must contain a clue.")
+            if not isinstance(answer, str) or not answer.strip():
+                raise ValueError("Vabanque questions must contain an answer.")
+            questions.append(QuizQuestion(clue=clue, answer=answer))
+
+        categories.append(
+            QuizCategory(
+                source_record_id=record_id,
+                category=category_name,
+                level_1_hierarchy=hierarchy,
+                questions=tuple(questions),
+            )
+        )
+        seen_record_ids.add(record_id)
+    return tuple(categories)
 
 
 def game_state_from_dict(value: dict[str, object]) -> GameState:
@@ -236,6 +384,31 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
     )
     if len(history) != len(raw_history):
         raise ValueError("Vabanque game state contains invalid question history.")
+    quiz_categories = _quiz_categories_from_value(
+        value.get("quiz_categories", [])
+    )
+    raw_used_category_ids = value.get(
+        "used_category_record_ids",
+        [category.source_record_id for category in quiz_categories],
+    )
+    if not isinstance(raw_used_category_ids, list):
+        raise ValueError("Used category record IDs must be a list.")
+    used_category_record_ids = tuple(
+        int(record_id)
+        for record_id in raw_used_category_ids
+        if isinstance(record_id, int) and not isinstance(record_id, bool)
+    )
+    if (
+        len(used_category_record_ids) != len(raw_used_category_ids)
+        or any(record_id < 1 for record_id in used_category_record_ids)
+        or len(set(used_category_record_ids))
+        != len(used_category_record_ids)
+    ):
+        raise ValueError("Used category record IDs must be unique positive IDs.")
+    if not {
+        category.source_record_id for category in quiz_categories
+    }.issubset(used_category_record_ids):
+        raise ValueError("Current categories must be marked as used.")
 
     raw_eligible = value.get("eligible_player_indices", list(PLAYER_INDICES))
     if not isinstance(raw_eligible, list):
@@ -256,6 +429,16 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
 
     return GameState(
         status=cast(GameStatus, raw_status),
+        game_id=(
+            str(value["game_id"])
+            if value.get("game_id") is not None
+            else None
+        ),
+        board_animation_id=(
+            str(value["board_animation_id"])
+            if value.get("board_animation_id") is not None
+            else None
+        ),
         current_round=int(value["current_round"]),
         teams=(teams[0], teams[1], teams[2]),
         question_history=history,
@@ -312,4 +495,6 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
             value.get("scoreboard_display_full_screen", False)
         ),
         state_version=int(value.get("state_version", 0)),
+        quiz_categories=quiz_categories,
+        used_category_record_ids=used_category_record_ids,
     )

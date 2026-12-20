@@ -9,9 +9,10 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from features.vabanque_game.state import (
+    CATEGORIES,
     GameState,
     PLAYERS,
-    questions_for_round,
+    questions_for_game_state,
 )
 
 
@@ -26,7 +27,7 @@ def render_question_board(
     compact_height_scale: int = 100,
     full_screen: bool = False,
 ) -> None:
-    questions = questions_for_round(game_state.current_round)
+    questions = questions_for_game_state(game_state)
     category_button_selectors = tuple(
         f".st-key-vabanque-category-{category_number} button"
         for category_number in range(1, 7)
@@ -118,14 +119,23 @@ def render_question_board(
             cursor: default !important;
         }}
         {selectors} {{
+            background: #198754;
             color: #ffd21a;
             font-size: clamp(0.375rem, {point_font_size}vw, 1.5rem);
+        }}
+        {hover_selectors} {{
+            background: #157347;
         }}
         {selected_selector} {{
             border: 3px solid #ffffff !important;
             background: #e8a400 !important;
             color: #07102e !important;
             box-shadow: 0 0 0 3px #ffd21a;
+        }}
+        {disabled_selectors} {{
+            background: #000000 !important;
+            color: #808080 !important;
+            opacity: 1 !important;
         }}
         .vabanque-mini-question {{
             min-height: 120px;
@@ -204,17 +214,18 @@ def render_question_board(
             cursor: default !important;
         }}
         {selectors} {{
+            background: #198754;
             color: #ffd21a;
             font-size: clamp(2rem, 4vw, 4.5rem);
         }}
         {hover_selectors} {{
             border-color: #e8dfc7;
-            background: #214bd0;
+            background: #157347;
             color: #ffe66c;
         }}
         {disabled_selectors} {{
-            background: #123bba;
-            color: transparent;
+            background: #000000;
+            color: #808080;
             opacity: 1;
         }}
         .vabanque-question-overlay {{
@@ -269,7 +280,11 @@ def _render_board_contents(
     interactive: bool,
 ) -> None:
     category_columns = st.columns(6, gap=None)
-    categories = tuple(f"Category {number}" for number in range(1, 7))
+    categories = (
+        tuple(category.category for category in game_state.quiz_categories)
+        if game_state.quiz_categories
+        else CATEGORIES
+    )
     for category_number, (column, category) in enumerate(
         zip(category_columns, categories),
         start=1,
@@ -287,7 +302,7 @@ def _render_board_contents(
         question_columns = st.columns(6, gap=None)
         row_questions = tuple(
             question
-            for question in questions_for_round(game_state.current_round)
+            for question in questions_for_game_state(game_state)
             if question.question_number == question_number
         )
         for column, question in zip(question_columns, row_questions):

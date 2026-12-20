@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sqlite3
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 import asyncio
 
@@ -22,11 +23,65 @@ from features.vabanque_game.commands import (
 from features.vabanque_game.game_service import GameService
 from features.vabanque_game.repository import SQLiteGameRepository
 from features.vabanque_game.state import (
+    game_state_from_dict,
+    game_state_to_dict,
     initial_game_state,
 )
 
 
 HOST_TOKEN = "test-host-token"
+
+
+def _start_game_payload(
+    team_names: tuple[str, str, str] = ("One", "Two", "Three"),
+    *,
+    first_record_id: int = 1,
+    category_prefix: str = "Saved Category",
+    clue_prefix: str = "Clue",
+    answer_prefix: str = "Answer",
+) -> dict[str, object]:
+    return {
+        "team_names": list(team_names),
+        "quiz_categories": [
+            {
+                "source_record_id": first_record_id + category_number - 1,
+                "category": f"{category_prefix} {category_number}",
+                "level_1_hierarchy": f"Test hierarchy {category_number}",
+                "questions": [
+                    {
+                        "clue": (
+                            f"{clue_prefix} {category_number} question "
+                            f"{question_number}"
+                        ),
+                        "answer": (
+                            f"{answer_prefix} {category_number} question "
+                            f"{question_number}"
+                        ),
+                    }
+                    for question_number in range(1, 6)
+                ],
+            }
+            for category_number in range(1, 7)
+        ],
+    }
+
+
+def _saved_category_records(count: int = 6) -> tuple[SimpleNamespace, ...]:
+    return tuple(
+        SimpleNamespace(
+            record_id=category_number,
+            category=f"Inventory Category {category_number}",
+            level_1_hierarchy="Test hierarchy",
+            questions=tuple(
+                SimpleNamespace(
+                    clue=f"Inventory clue {category_number}-{question_number}",
+                    answer=f"Inventory answer {category_number}-{question_number}",
+                )
+                for question_number in range(1, 6)
+            ),
+        )
+        for category_number in range(1, count + 1)
+    )
 
 
 def _host_headers() -> dict[str, str]:
@@ -41,7 +96,7 @@ def test_repository_persists_changes_and_deduplicates_commands(tmp_path):
     started = repository.apply_command(
         "start-game",
         "START_GAME",
-        {"team_names": ["North", "South", "West"]},
+        _start_game_payload(("North", "South", "West")),
     )
     assert started.state.status == "active"
 
@@ -60,7 +115,101 @@ def test_repository_persists_changes_and_deduplicates_commands(tmp_path):
     assert duplicate.duplicate
     assert duplicate.state.scores == (0, 300, 0)
     assert duplicate.state.state_version == score_update.state.state_version
-    assert SQLiteGameRepository(database_path).load_state().scores == (0, 300, 0)
+    persisted = SQLiteGameRepository(database_path).load_state()
+    assert persisted.scores == (0, 300, 0)
+    assert persisted.quiz_categories == started.state.quiz_categories
+
+
+def test_new_games_receive_distinct_ids_and_persist_them():
+    first, first_event = transition_game_state(
+        initial_game_state(),
+        "START_GAME",
+        _start_game_payload(),
+    )
+    assert first_event == "GAME_STARTED"
+    assert first.game_id is not None
+    assert game_state_from_dict(game_state_to_dict(first)) == first
+
+    reset, _ = transition_game_state(first, "RESET_GAME", {})
+    assert reset.game_id is None
+    second, _ = transition_game_state(
+        reset,
+        "START_GAME",
+        _start_game_payload(),
+    )
+    assert second.game_id is not None
+    assert second.game_id != first.game_id
+
+    legacy_payload = game_state_to_dict(initial_game_state())
+    legacy_payload.pop("game_id")
+    legacy_payload.pop("quiz_categories")
+    legacy_payload.pop("used_category_record_ids")
+    assert game_state_from_dict(legacy_payload).game_id is None
+
+
+def test_board_animation_can_be_started_once_before_question_selection():
+    started, _ = transition_game_state(
+        initial_game_state(),
+        "START_GAME",
+        _start_game_payload(),
+    )
+
+    animated, event_type = transition_game_state(
+        started,
+        "START_BOARD_ANIMATION",
+        {},
+    )
+
+    assert event_type == "BOARD_ANIMATION_STARTED"
+    assert animated.board_animation_id is not None
+    with pytest.raises(InvalidGameCommand):
+        transition_game_state(
+            animated,
+            "START_BOARD_ANIMATION",
+            {},
+        )
+
+
+def test_game_uses_selected_inventory_clues_and_answers():
+    started, _ = transition_game_state(
+        initial_game_state(),
+        "START_GAME",
+        _start_game_payload(),
+    )
+    assert tuple(
+        category.category for category in started.quiz_categories
+    ) == tuple(f"Saved Category {number}" for number in range(1, 7))
+    assert game_state_from_dict(game_state_to_dict(started)) == started
+
+    selected, event_type = transition_game_state(
+        started,
+        "SELECT_QUESTION",
+        {"question_id": "round_1_category_4_question_3"},
+    )
+    assert event_type == "QUESTION_SELECTED"
+    assert selected.selected_category == "Saved Category 4"
+    assert selected.question_text == "Clue 4 question 3"
+    assert selected.answer_text == "Answer 4 question 3"
+    selected_question = game_state_to_dict(selected)["selected_question"]
+    assert selected_question["category"] == "Saved Category 4"
+
+
+def test_start_game_requires_six_saved_categories():
+    with pytest.raises(InvalidGameCommand, match="exactly six"):
+        transition_game_state(
+            initial_game_state(),
+            "START_GAME",
+            {"team_names": ["One", "Two", "Three"]},
+        )
+
+    payload = _start_game_payload()
+    payload["quiz_categories"] = payload["quiz_categories"][:-1]
+    with pytest.raises(InvalidGameCommand, match="exactly six"):
+        transition_game_state(
+            initial_game_state(),
+            "START_GAME",
+            payload,
+        )
 
 
 def test_repository_migrates_existing_sqlite_game_state(tmp_path):
@@ -113,7 +262,7 @@ def test_repository_migrates_existing_sqlite_game_state(tmp_path):
     assert "game_state_legacy" not in table_names
 
 
-def test_round_reuse_generates_distinct_question_ids():
+def test_round_question_ids_remain_distinct_for_legacy_state():
     game_state = initial_game_state()
     game_state = replace(
         game_state,
@@ -134,13 +283,63 @@ def test_round_reuse_generates_distinct_question_ids():
     assert selected_state.selected_question_id == "round_2_category_1_question_1"
 
 
+def test_next_round_requires_six_categories_not_used_before():
+    started, _ = transition_game_state(
+        initial_game_state(),
+        "START_GAME",
+        _start_game_payload(),
+    )
+    completed_round = replace(
+        started,
+        used_question_ids=tuple(
+            f"round_1_category_{category}_question_{question}"
+            for category in range(1, 7)
+            for question in range(1, 6)
+        ),
+    )
+
+    with pytest.raises(InvalidGameCommand, match="not used in previous rounds"):
+        transition_game_state(
+            completed_round,
+            "CHANGE_ROUND",
+            {"quiz_categories": _start_game_payload()["quiz_categories"]},
+        )
+
+    round_two_payload = _start_game_payload(
+        first_record_id=7,
+        category_prefix="Round Two Category",
+        clue_prefix="Round Two clue",
+        answer_prefix="Round Two answer",
+    )
+    next_round, event_type = transition_game_state(
+        completed_round,
+        "CHANGE_ROUND",
+        {"quiz_categories": round_two_payload["quiz_categories"]},
+    )
+    assert event_type == "ROUND_CHANGED"
+    assert next_round.current_round == 2
+    assert tuple(
+        category.source_record_id for category in next_round.quiz_categories
+    ) == (7, 8, 9, 10, 11, 12)
+    assert next_round.used_category_record_ids == tuple(range(1, 13))
+
+    selected, _ = transition_game_state(
+        next_round,
+        "SELECT_QUESTION",
+        {"question_id": "round_2_category_1_question_1"},
+    )
+    assert selected.selected_category == "Round Two Category 1"
+    assert selected.question_text == "Round Two clue 1 question 1"
+    assert selected.answer_text == "Round Two answer 1 question 1"
+
+
 def test_buzzer_rules_allow_only_one_player_and_close_correct_answers(tmp_path):
     repository = SQLiteGameRepository(tmp_path / "buzzer-game.sqlite3")
     repository.initialize()
     repository.apply_command(
         "start",
         "START_GAME",
-        {"team_names": ["One", "Two", "Three"]},
+        _start_game_payload(),
     )
     repository.apply_command(
         "select",
@@ -195,7 +394,7 @@ def test_backend_timer_expires_and_publishes_without_streamlit_polling(tmp_path)
     repository.apply_command(
         "start",
         "START_GAME",
-        {"team_names": ["One", "Two", "Three"]},
+        _start_game_payload(),
     )
     repository.apply_command(
         "select",
@@ -246,7 +445,7 @@ def test_controller_websocket_accepts_buzz_and_broadcasts_state(
             assert sync_event["type"] == "STATE_SYNC"
 
             for command_type, payload, expected_event in (
-                ("START_GAME", {"team_names": ["One", "Two", "Three"]}, "GAME_STARTED"),
+                ("START_GAME", _start_game_payload(), "GAME_STARTED"),
                 (
                     "SELECT_QUESTION",
                     {"question_id": "round_1_category_1_question_1"},
@@ -298,6 +497,15 @@ def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
                 assert question_page.status_code == 200
                 assert scoreboard_page.status_code == 200
                 assert "welcome-screen" in question_page.text
+                assert "<h1>Va banque!</h1>" in question_page.text
+                assert (
+                    'id="question-board" class="question-board hidden"'
+                    in question_page.text
+                )
+                assert "display.js?v=21" in question_page.text
+                assert 'id="answer-text"' not in question_page.text
+                assert 'id="board-intro"' not in question_page.text
+                assert question_page.headers["cache-control"] == "no-store"
                 assert "team-scores" in scoreboard_page.text
                 assert "new WebSocket" in display_script.text
                 assert 'id="fullscreen-toggle"' in question_page.text
@@ -309,13 +517,47 @@ def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
                     json={
                         "command_id": str(uuid4()),
                         "type": "START_GAME",
-                        "payload": {"team_names": ["A", "B", "C"]},
+                        "payload": _start_game_payload(("A", "B", "C")),
                     },
                 )
                 assert started.status_code == 200
                 assert started.json()["event"]["type"] == "GAME_STARTED"
-                assert question_socket.receive_json()["type"] == "GAME_STARTED"
+                question_started = question_socket.receive_json()
+                assert question_started["type"] == "GAME_STARTED"
+                public_state = question_started["payload"]["state"]
+                assert "answer_text" not in public_state
+                assert public_state["question_text"] == ""
+                assert all(
+                    "questions" not in category
+                    for category in public_state["quiz_categories"]
+                )
                 assert score_socket.receive_json()["type"] == "GAME_STARTED"
+
+                animation_started = client.post(
+                    "/api/commands",
+                    headers=_host_headers(),
+                    json={
+                        "command_id": str(uuid4()),
+                        "type": "START_BOARD_ANIMATION",
+                        "payload": {},
+                    },
+                )
+                assert animation_started.status_code == 200
+                assert (
+                    animation_started.json()["event"]["type"]
+                    == "BOARD_ANIMATION_STARTED"
+                )
+                assert (
+                    animation_started.json()["state"]["board_animation_id"]
+                )
+                assert (
+                    question_socket.receive_json()["type"]
+                    == "BOARD_ANIMATION_STARTED"
+                )
+                assert (
+                    score_socket.receive_json()["type"]
+                    == "BOARD_ANIMATION_STARTED"
+                )
 
                 selected = client.post(
                     "/api/commands",
@@ -331,10 +573,17 @@ def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
                 assert selected.status_code == 200
                 question_event = question_socket.receive_json()
                 assert question_event["type"] == "QUESTION_SELECTED"
-                assert (
-                    question_event["payload"]["state"]["question_revealed"]
-                    is True
+                public_state = question_event["payload"]["state"]
+                assert public_state["question_revealed"] is True
+                assert public_state["question_text"] == (
+                    "Clue 2 question 3"
                 )
+                assert "answer_text" not in public_state
+                assert "answer_text" not in public_state["selected_question"]
+                assert "Answer 2 question 3" not in json.dumps(public_state)
+                assert started.json()["state"]["quiz_categories"][1][
+                    "questions"
+                ][2]["answer"] == "Answer 2 question 3"
                 assert score_socket.receive_json()["type"] == "QUESTION_SELECTED"
 
                 opened = client.post(
@@ -357,7 +606,6 @@ def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
                 assert buzz_event["type"] == "PLAYER_BUZZED"
                 assert buzz_event["payload"]["state"]["buzzed_player_index"] == 0
                 assert score_socket.receive_json()["type"] == "PLAYER_BUZZED"
-
                 score_command_id = str(uuid4())
                 updated_score = client.post(
                     "/api/commands",
@@ -396,6 +644,189 @@ def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
                 assert unauthorized.status_code == 401
 
 
+def test_animation_display_route_and_websocket_commands(monkeypatch, tmp_path):
+    repository = SQLiteGameRepository(tmp_path / "animation-game.sqlite3")
+    service = GameService(repository, game_api.connections.publish)
+    monkeypatch.setattr(game_api, "repository", repository)
+    monkeypatch.setattr(game_api, "game_service", service)
+    monkeypatch.setenv("VABANQUE_HOST_TOKEN", HOST_TOKEN)
+    monkeypatch.delenv("VABANQUE_APP_RUN_ID", raising=False)
+
+    with TestClient(game_api.app) as client:
+        animation_page = client.get("/display/animation")
+        assert animation_page.status_code == 200
+        assert animation_page.headers["cache-control"] == "no-store"
+        assert "<title>Vabanque Animation Display</title>" in animation_page.text
+        assert 'data-display="animation"' in animation_page.text
+        assert "<h1>VA BANQUE!</h1>" in animation_page.text
+        assert 'id="board-intro"' in animation_page.text
+        assert 'id="board-intro-current"' in animation_page.text
+        assert 'id="board-intro-next"' in animation_page.text
+        assert 'id="selected-question"' in animation_page.text
+        assert 'id="question-text"' in animation_page.text
+        assert 'id="selected-category"' not in animation_page.text
+        assert 'id="selected-label"' not in animation_page.text
+        assert 'id="answer-text"' not in animation_page.text
+        assert "display.css?v=20" in animation_page.text
+        assert "display.js?v=21" in animation_page.text
+
+        with client.websocket_connect("/ws/animation") as animation_socket:
+            assert animation_socket.receive_json()["type"] == "STATE_SYNC"
+
+            started = client.post(
+                "/api/commands",
+                headers=_host_headers(),
+                json={
+                    "command_id": str(uuid4()),
+                    "type": "START_GAME",
+                    "payload": _start_game_payload(),
+                },
+            )
+            assert started.status_code == 200
+            assert animation_socket.receive_json()["type"] == "GAME_STARTED"
+
+            animation_started = client.post(
+                "/api/commands",
+                headers=_host_headers(),
+                json={
+                    "command_id": str(uuid4()),
+                    "type": "START_BOARD_ANIMATION",
+                    "payload": {},
+                },
+            )
+            assert animation_started.status_code == 200
+            assert (
+                animation_started.json()["event"]["type"]
+                == "BOARD_ANIMATION_STARTED"
+            )
+            assert (
+                animation_socket.receive_json()["type"]
+                == "BOARD_ANIMATION_STARTED"
+            )
+
+            selected = client.post(
+                "/api/commands",
+                headers=_host_headers(),
+                json={
+                    "command_id": str(uuid4()),
+                    "type": "SELECT_QUESTION",
+                    "payload": {
+                        "question_id": "round_1_category_2_question_1",
+                    },
+                },
+            )
+            assert selected.status_code == 200
+            selected_event = animation_socket.receive_json()
+            assert selected_event["type"] == "QUESTION_SELECTED"
+            selected_state = selected_event["payload"]["state"]
+            assert (
+                selected_state["selected_question_id"]
+                == "round_1_category_2_question_1"
+            )
+            assert selected_state["selected_question"] is not None
+
+
+def test_game_setup_requires_six_inventory_categories_before_starting(
+    monkeypatch,
+):
+    saved_categories = _saved_category_records(12)
+    state_box = [initial_game_state()]
+    sent_commands: list[tuple[str, dict[str, object]]] = []
+
+    def fake_send_command(
+        command_type: str,
+        payload: dict[str, object] | None = None,
+    ) -> CommandReceipt:
+        command_payload = payload or {}
+        sent_commands.append((command_type, command_payload))
+        transition = transition_game_state(
+            state_box[0],
+            command_type,
+            command_payload,
+        )
+        if transition is not None:
+            state_box[0] = transition[0]
+        return CommandReceipt(state_box[0], command_type, False)
+
+    monkeypatch.setattr(ui, "load_saved_categories", lambda: saved_categories)
+    monkeypatch.setattr(ui.api_client, "load_game_state", lambda: state_box[0])
+    monkeypatch.setattr(ui.api_client, "send_command", fake_send_command)
+    monkeypatch.setattr(components, "render_sound_player", lambda *_args: None)
+    monkeypatch.setattr(components, "render_keyboard_buzzers", lambda *_args: None)
+    monkeypatch.setattr(
+        components,
+        "render_controller_event_bridge",
+        lambda *_args: None,
+    )
+
+    page_path = Path(__file__).resolve().parents[1] / "pages" / "vabanque_game.py"
+    app = AppTest.from_file(page_path).run()
+    assert not app.exception
+    assert not any(button.label == "Start Quiz" for button in app.button)
+
+    category_picker = app.multiselect[0]
+    category_picker.set_value([1, 2, 3, 4, 5]).run()
+    assert not app.exception
+    assert not any(button.label == "Start Quiz" for button in app.button)
+
+    app.multiselect[0].set_value([1, 2, 3, 4, 5, 6, 7]).run()
+    assert not app.exception
+    assert not any(button.label == "Start Quiz" for button in app.button)
+
+    app.multiselect[0].set_value([1, 2, 3, 4, 5, 6]).run()
+    assert not app.exception
+    start_button = next(
+        button
+        for button in app.button
+        if button.key == "vabanque-start-quiz"
+    )
+    start_button.click().run()
+
+    assert not app.exception
+    assert sent_commands[-1][0] == "START_GAME"
+    quiz_categories = sent_commands[-1][1]["quiz_categories"]
+    assert len(quiz_categories) == 6
+    assert quiz_categories[0]["questions"][0] == {
+        "clue": "Inventory clue 1-1",
+        "answer": "Inventory answer 1-1",
+    }
+    assert state_box[0].status == "active"
+    assert [
+        button.label
+        for button in app.button
+        if button.key and button.key.startswith("vabanque-category-")
+    ] == [f"Inventory Category {number}" for number in range(1, 7)]
+
+    state_box[0] = replace(
+        state_box[0],
+        used_question_ids=tuple(
+            f"round_1_category_{category}_question_{question}"
+            for category in range(1, 7)
+            for question in range(1, 6)
+        ),
+    )
+    app.run()
+    assert tuple(app.multiselect[0].options) == tuple(
+        f"Inventory Category {number} (Test hierarchy) - inventory #{number}"
+        for number in range(7, 13)
+    )
+    assert not any(
+        button.key == "vabanque-start-next-round" for button in app.button
+    )
+
+    app.multiselect[0].set_value([7, 8, 9, 10, 11, 12]).run()
+    next_round_button = next(
+        button
+        for button in app.button
+        if button.key == "vabanque-start-next-round"
+    )
+    next_round_button.click().run()
+    assert state_box[0].current_round == 2
+    assert tuple(
+        category.source_record_id for category in state_box[0].quiz_categories
+    ) == (7, 8, 9, 10, 11, 12)
+
+
 def test_controller_board_sends_unique_question_id_and_highlights_tile(
     monkeypatch,
 ):
@@ -423,6 +854,11 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
 
     monkeypatch.setattr(ui.api_client, "load_game_state", lambda: state_box[0])
     monkeypatch.setattr(ui.api_client, "send_command", fake_send_command)
+    monkeypatch.setattr(
+        ui,
+        "load_saved_categories",
+        lambda: _saved_category_records(),
+    )
     monkeypatch.setattr(components, "render_sound_player", lambda *_args: None)
     monkeypatch.setattr(
         components,
@@ -554,12 +990,8 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
     )
     assert scale_slider.value == 85
 
-    start_button = next(
-        button
-        for button in app.button
-        if button.label == "Start game"
-    )
-    start_button.click().run()
+    assert app.multiselect[0].label == "Select exactly 6 categories"
+    assert not any(button.label == "Start Quiz" for button in app.button)
     scale_slider = next(
         slider
         for slider in app.slider

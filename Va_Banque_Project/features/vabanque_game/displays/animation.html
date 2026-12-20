@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Vabanque Animation Display</title>
+    <link rel="stylesheet" href="/static/display.css?v=20">
+    <script defer src="/static/display.js?v=21"></script>
+  </head>
+  <body class="animation-display" data-display="animation">
+    <button
+      id="fullscreen-toggle"
+      class="fullscreen-toggle"
+      type="button"
+      aria-label="Enter fullscreen"
+      title="Enter fullscreen"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 10V4h6M14 4h6v6M20 14v6h-6M10 20H4v-6"></path>
+      </svg>
+    </button>
+    <main>
+      <section id="welcome-screen" class="welcome-screen">
+        <h1>VA BANQUE!</h1>
+      </section>
+      <section id="question-screen" class="question-screen hidden">
+        <div id="board-intro" class="board-intro hidden">
+          <div id="board-intro-current" class="board-intro-panel">
+            <div class="board-intro-content">
+              <h1 id="board-intro-title" class="board-intro-title">VA BANQUE!</h1>
+              <h1 id="board-intro-category" class="board-intro-category" aria-hidden="true"></h1>
+            </div>
+          </div>
+          <div
+            id="board-intro-next"
+            class="board-intro-panel"
+            aria-hidden="true"
+          >
+            <div class="board-intro-content">
+              <h1 class="board-intro-title">VA BANQUE!</h1>
+              <h1 class="board-intro-category" aria-hidden="true"></h1>
+            </div>
+          </div>
+        </div>
+        <div id="question-board" class="question-board hidden"></div>
+        <article id="selected-question" class="selected-question hidden">
+          <div id="question-text" class="question-copy hidden"></div>
+        </article>
+      </section>
+    </main>
+    <span id="connection-state" class="connection-state" aria-live="polite"></span>
+  </body>
+</html>

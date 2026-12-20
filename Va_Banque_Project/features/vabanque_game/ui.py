@@ -3,6 +3,7 @@ from __future__ import annotations
 from base64 import b64encode
 from html import escape
 from pathlib import Path
+import sqlite3
 
 import streamlit as st
 
@@ -11,11 +12,12 @@ from features.vabanque_game.api_client import (
     CommandRejected,
     GameAPIError,
 )
+from features.vabanque_engine.saved_categories import load_saved_categories
 from features.vabanque_game.state import (
     GameState,
     PLAYERS,
-    question_for_id,
-    questions_for_round,
+    question_for_game_state,
+    questions_for_game_state,
 )
 
 
@@ -55,6 +57,7 @@ def render() -> None:
         else:
             st.error(message)
 
+    _render_host_button_styles()
     _render_controller(game_state)
     sound_data_uri = (
         _sound_data_uri() if game_state.sound_event_id is not None else ""
@@ -80,12 +83,17 @@ def _render_controller(game_state: GameState) -> None:
         for column, team in zip(score_columns, game_state.teams):
             with column:
                 st.metric(team.name, f"{team.score:,}")
-        if st.button("Start a new game", type="primary"):
+        if st.button(
+            "Start a new game",
+            type="primary",
+            key="vabanque-finished-start-new-game",
+        ):
             _run_command("RESET_GAME", {}, "New game setup opened.")
             for index in range(len(PLAYERS)):
                 st.session_state.pop(f"vabanque-team-name-{index}", None)
+            st.session_state.pop("vabanque-selected-category-record-ids", None)
             st.rerun()
-        _render_screen_links()
+        _render_screen_links(game_state)
         _render_display_controls(game_state)
         _render_controller_scale_control()
         return
@@ -103,9 +111,7 @@ def _render_controller(game_state: GameState) -> None:
         game_state.selected_question_id is None
         and not game_state.unused_question_ids
     ):
-        if st.button("Start next round", type="primary"):
-            _run_command("CHANGE_ROUND", {}, "Next round started.")
-            st.rerun()
+        _render_next_round_setup(game_state)
 
     _render_score_controls(game_state, button_size)
 
@@ -124,12 +130,68 @@ def _render_controller(game_state: GameState) -> None:
             for index in range(len(PLAYERS)):
                 st.session_state.pop(f"vabanque-score-{index}", None)
                 st.session_state.pop(f"vabanque-team-name-{index}", None)
+            st.session_state.pop("vabanque-selected-category-record-ids", None)
             st.rerun()
 
-    _render_screen_links()
+    _render_screen_links(game_state)
     _render_display_controls(game_state)
     st.subheader(f"Round {game_state.current_round}")
     _render_controller_scale_control()
+
+
+def _render_host_button_styles() -> None:
+    button_wrappers = (
+        ".st-key-vabanque-start-game-form",
+        ".st-key-vabanque-start-next-round",
+        ".st-key-vabanque-finished-start-new-game",
+        ".st-key-vabanque-question-controls-panel",
+        ".st-key-vabanque-start-animation",
+        ".st-key-vabanque-finish-game",
+        ".st-key-vabanque-reset-game",
+        ".st-key-vabanque-fullscreen-question",
+        ".st-key-vabanque-fullscreen-scoreboard",
+        *(
+            selector
+            for index in range(len(PLAYERS))
+            for selector in (
+                f".st-key-vabanque-award-{index}",
+                f".st-key-vabanque-deduct-{index}",
+            )
+        ),
+    )
+    button_selectors = tuple(
+        f"{wrapper} button" for wrapper in button_wrappers
+    )
+    enabled_selectors = ",\n".join(
+        f"{selector}:not(:disabled)" for selector in button_selectors
+    )
+    disabled_selectors = ",\n".join(
+        f"{selector}:disabled" for selector in button_selectors
+    )
+    st.markdown(
+        f"""
+        <style>
+        {enabled_selectors} {{
+            border-color: #198754 !important;
+            background: #198754 !important;
+            color: #ffffff !important;
+        }}
+        {enabled_selectors}:hover {{
+            border-color: #157347 !important;
+            background: #157347 !important;
+        }}
+        {disabled_selectors} {{
+            border-color: #000000 !important;
+            background: #000000 !important;
+            color: #808080 !important;
+            -webkit-text-fill-color: #808080 !important;
+            opacity: 1 !important;
+            cursor: default !important;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def _controller_scale_value() -> int:
@@ -169,7 +231,7 @@ def _render_controller_scale_control() -> None:
 
 def _render_question_controls_panel(game_state: GameState) -> None:
     has_question = game_state.selected_question_id is not None
-    available_questions = questions_for_round(game_state.current_round)
+    available_questions = questions_for_game_state(game_state)
     placeholder_question = next(
         (
             question
@@ -179,7 +241,10 @@ def _render_question_controls_panel(game_state: GameState) -> None:
         available_questions[0],
     )
     panel_question = (
-        question_for_id(game_state.selected_question_id)
+        question_for_game_state(
+            game_state,
+            game_state.selected_question_id,
+        )
         if has_question
         else placeholder_question
     )
@@ -374,7 +439,79 @@ def _save_controller_scale(state_key: str, widget_key: str) -> None:
     st.session_state[state_key] = st.session_state[widget_key]
 
 
+def _render_saved_category_selection(
+    excluded_record_ids: tuple[int, ...] = (),
+) -> list[dict[str, object]] | None:
+    st.subheader("Saved Category Inventory")
+    try:
+        inventory = load_saved_categories()
+    except (OSError, sqlite3.Error, ValueError) as error:
+        st.error(f"Could not load the saved category inventory: {error}")
+        return None
+
+    excluded_ids = set(excluded_record_ids)
+    saved_categories = tuple(
+        category
+        for category in inventory
+        if category.record_id not in excluded_ids
+    )
+    if len(saved_categories) < 6:
+        inventory_description = (
+            "unused " if excluded_record_ids else ""
+        )
+        st.info(
+            "Save at least six "
+            f"{inventory_description}categories in Saved Category Inventory "
+            f"to continue. Found {len(saved_categories)}."
+        )
+        return None
+
+    categories_by_id = {
+        category.record_id: category for category in saved_categories
+    }
+    selected_record_ids = st.multiselect(
+        "Select exactly 6 categories",
+        options=tuple(categories_by_id),
+        format_func=lambda record_id: (
+            f"{categories_by_id[record_id].category} "
+            f"({categories_by_id[record_id].level_1_hierarchy}) "
+            f"- inventory #{record_id}"
+        ),
+        key="vabanque-selected-category-record-ids",
+        help="Choose the six saved categories that will make up this quiz.",
+    )
+    if len(selected_record_ids) > 6:
+        st.warning("Select no more than six saved categories.")
+    else:
+        st.caption(f"{len(selected_record_ids)} of 6 categories selected.")
+    if len(selected_record_ids) != 6:
+        return None
+
+    selected_categories = tuple(
+        categories_by_id[record_id] for record_id in selected_record_ids
+    )
+    return [
+        {
+            "source_record_id": category.record_id,
+            "category": category.category,
+            "level_1_hierarchy": category.level_1_hierarchy,
+            "questions": [
+                {
+                    "clue": question.clue,
+                    "answer": question.answer,
+                }
+                for question in category.questions
+            ],
+        }
+        for category in selected_categories
+    ]
+
+
 def _render_game_setup() -> None:
+    selected_categories = _render_saved_category_selection()
+    if selected_categories is None:
+        return
+
     with st.form("vabanque-start-game-form"):
         columns = st.columns(len(PLAYERS))
         name_inputs = []
@@ -390,21 +527,56 @@ def _render_game_setup() -> None:
                         key=f"vabanque-team-name-{index}",
                     )
                 )
-        if st.form_submit_button("Start game", type="primary"):
+        if st.form_submit_button(
+            "Start Quiz",
+            type="primary",
+            key="vabanque-start-quiz",
+        ):
             receipt = _run_command(
                 "START_GAME",
                 {
                     "team_names": [
                         name.strip() for name in name_inputs
                     ],
+                    "quiz_categories": selected_categories,
                 },
                 "Game started.",
             )
             if receipt is not None:
+                st.session_state.pop(
+                    "vabanque-selected-category-record-ids",
+                    None,
+                )
                 st.rerun()
 
 
-def _render_screen_links() -> None:
+def _render_next_round_setup(game_state: GameState) -> None:
+    st.subheader(f"Round {game_state.current_round} complete")
+    st.caption("Choose six saved categories not used in previous rounds.")
+    selected_categories = _render_saved_category_selection(
+        game_state.used_category_record_ids,
+    )
+    if selected_categories is None:
+        return
+    if st.button(
+        "Start next round",
+        type="primary",
+        key="vabanque-start-next-round",
+    ):
+        receipt = _run_command(
+            "CHANGE_ROUND",
+            {"quiz_categories": selected_categories},
+            "Next round started.",
+        )
+        if receipt is not None:
+            st.session_state.pop(
+                "vabanque-selected-category-record-ids",
+                None,
+            )
+            st.rerun()
+
+
+def _render_screen_links(game_state: GameState) -> None:
     question_url = escape(
         f"{api_client.DISPLAY_BASE_URL}/display/question",
         quote=True,
@@ -413,17 +585,19 @@ def _render_screen_links() -> None:
         f"{api_client.DISPLAY_BASE_URL}/display/scoreboard",
         quote=True,
     )
+    animation_url = escape(
+        f"{api_client.DISPLAY_BASE_URL}/display/animation",
+        quote=True,
+    )
     st.markdown(
-        f"""
+        """
         <style>
-        .vabanque-display-links {{
+        .vabanque-display-link {
+            width: 100%;
+            min-height: 3rem;
             display: flex;
-            flex-wrap: wrap;
-            gap: 0.75rem;
-            margin: 0.75rem 0 1rem;
-        }}
-        .vabanque-display-link {{
-            display: inline-block;
+            align-items: center;
+            justify-content: center;
             padding: 0.65rem 1rem;
             border: 1px solid #123bba;
             border-radius: 0.4rem;
@@ -431,17 +605,70 @@ def _render_screen_links() -> None:
             color: #ffffff !important;
             font-weight: 700;
             text-decoration: none !important;
-        }}
+        }
         </style>
-        <div class="vabanque-display-links">
-          <a class="vabanque-display-link" href="{question_url}"
-             target="_blank" rel="noopener">Open Question Display</a>
-          <a class="vabanque-display-link" href="{scoreboard_url}"
-             target="_blank" rel="noopener">Open Scoreboard Display</a>
-        </div>
         """,
         unsafe_allow_html=True,
     )
+    if game_state.status == "active":
+        (
+            question_column,
+            animation_display_column,
+            animation_column,
+            scoreboard_column,
+        ) = st.columns(
+            4,
+            gap="small",
+        )
+        with question_column:
+            st.markdown(
+                f'<a class="vabanque-display-link" href="{question_url}" '
+                'target="_blank" rel="noopener">Open Question Display</a>',
+                unsafe_allow_html=True,
+            )
+        with animation_display_column:
+            st.markdown(
+                f'<a class="vabanque-display-link" href="{animation_url}" '
+                'target="_blank" rel="noopener">Open Animation Display</a>',
+                unsafe_allow_html=True,
+            )
+        with animation_column:
+            if st.button(
+                "Start animation",
+                disabled=(
+                    game_state.selected_question_id is not None
+                    or game_state.board_animation_id is not None
+                ),
+                key="vabanque-start-animation",
+                use_container_width=True,
+            ):
+                _run_command(
+                    "START_BOARD_ANIMATION",
+                    {},
+                    "Vabanque animation display started.",
+                )
+                st.rerun()
+        with scoreboard_column:
+            st.markdown(
+                f'<a class="vabanque-display-link" href="{scoreboard_url}" '
+                'target="_blank" rel="noopener">Open Scoreboard Display</a>',
+                unsafe_allow_html=True,
+            )
+        return
+
+    question_column, scoreboard_column = st.columns(2, gap="small")
+    with question_column:
+        st.markdown(
+            f'<a class="vabanque-display-link" href="{question_url}" '
+            'target="_blank" rel="noopener">Open Question Display</a>',
+            unsafe_allow_html=True,
+        )
+    with scoreboard_column:
+        st.markdown(
+            f'<a class="vabanque-display-link" href="{scoreboard_url}" '
+            'target="_blank" rel="noopener">Open Scoreboard Display</a>',
+            unsafe_allow_html=True,
+        )
 
 
 def _render_display_controls(game_state: GameState) -> None:

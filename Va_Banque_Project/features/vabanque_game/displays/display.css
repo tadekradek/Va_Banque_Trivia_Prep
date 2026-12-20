@@ -22,6 +22,19 @@ body {
   background: #06102c;
 }
 
+body.animation-display {
+  background:
+    radial-gradient(circle at 8% 12%, #cbdcff 1px, transparent 1.6px),
+    radial-gradient(circle at 19% 46%, #9dbbff 1px, transparent 1.7px),
+    radial-gradient(circle at 28% 22%, #d8e5ff 1px, transparent 1.5px),
+    radial-gradient(circle at 39% 78%, #b8ceff 1px, transparent 1.7px),
+    radial-gradient(circle at 52% 18%, #d8e5ff 1px, transparent 1.6px),
+    radial-gradient(circle at 64% 57%, #a9c5ff 1px, transparent 1.7px),
+    radial-gradient(circle at 76% 30%, #e0eaff 1px, transparent 1.5px),
+    radial-gradient(circle at 88% 73%, #b4caff 1px, transparent 1.7px),
+    radial-gradient(ellipse at 50% 38%, #1748bd 0%, #0c2777 50%, #030a25 100%);
+}
+
 main {
   width: 100%;
   min-height: 100vh;
@@ -87,6 +100,149 @@ main {
   gap: 0.35vh;
 }
 
+body.animation-display main {
+  position: relative;
+  z-index: 1;
+  padding: 0;
+}
+
+body.animation-display .welcome-screen {
+  min-height: 100vh;
+}
+
+body.animation-display .welcome-screen h1 {
+  color: #ffe8de;
+  font-family: "Arial Black", Arial, Helvetica, sans-serif;
+  font-size: clamp(4.5rem, 16.5vw, 15rem);
+  font-weight: 900;
+  letter-spacing: -0.055em;
+  text-shadow:
+    2px 3px 0 #000000,
+    5px 6px 0 #000000,
+    0 16px 30px #000000b3;
+  -webkit-text-stroke: 2px #000000;
+}
+
+body.animation-display .question-board {
+  height: 100vh;
+  gap: 0.65vh;
+  padding: 1vh 1vw;
+  border: 7px solid #bd6f2c;
+  border-radius: 12px;
+  background: #080d24;
+  box-shadow:
+    inset 0 0 0 4px #10162e,
+    0 0 24px #f4a14666;
+}
+
+.board-intro {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+}
+
+body.animation-display .board-intro-panel {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  overflow: hidden;
+  padding: 2rem;
+  border: 9px solid #10142c;
+  background:
+    radial-gradient(circle at 8% 12%, #cbdcff 1px, transparent 1.6px),
+    radial-gradient(circle at 19% 46%, #9dbbff 1px, transparent 1.7px),
+    radial-gradient(circle at 28% 22%, #d8e5ff 1px, transparent 1.5px),
+    radial-gradient(circle at 39% 78%, #b8ceff 1px, transparent 1.7px),
+    radial-gradient(circle at 52% 18%, #d8e5ff 1px, transparent 1.6px),
+    radial-gradient(circle at 64% 57%, #a9c5ff 1px, transparent 1.7px),
+    radial-gradient(circle at 76% 30%, #e0eaff 1px, transparent 1.5px),
+    radial-gradient(circle at 88% 73%, #b4caff 1px, transparent 1.7px),
+    radial-gradient(ellipse at 46% 34%, #255bce 0%, #123a9c 45%, #07183f 100%);
+  box-shadow:
+    inset 0 0 0 3px #c47838,
+    inset 0 0 90px #02081799,
+    0 0 34px #00000099;
+  text-align: center;
+  transform: translateX(0);
+}
+
+body.animation-display #board-intro-next {
+  transform: translateX(100%);
+}
+
+.board-intro-content {
+  width: 100%;
+  min-height: 100%;
+  display: grid;
+  place-items: center;
+}
+
+.board-intro-panel h1 {
+  grid-area: 1 / 1;
+  width: 100%;
+  margin: 0;
+  text-align: center;
+  transition:
+    opacity 650ms ease,
+    transform 650ms ease;
+}
+
+body.animation-display .board-intro-title {
+  color: #ffe8de;
+  font-family: "Arial Black", Arial, Helvetica, sans-serif;
+  font-size: clamp(4.5rem, 16.5vw, 15rem);
+  font-weight: 900;
+  letter-spacing: -0.055em;
+  text-shadow:
+    2px 3px 0 #000000,
+    5px 6px 0 #000000,
+    0 16px 30px #000000b3;
+  -webkit-text-stroke: 2px #000000;
+}
+
+body.animation-display .board-intro-category {
+  color: #fff1e9;
+  font-family: "Arial Black", Arial, Helvetica, sans-serif;
+  font-size: clamp(6rem, 18vw, 16rem);
+  font-weight: 900;
+  line-height: 1.1;
+  opacity: 0;
+  text-shadow:
+    3px 4px 0 #000000,
+    6px 7px 0 #000000,
+    0 14px 28px #000000b3;
+  text-transform: uppercase;
+  transform: scale(0.97);
+  -webkit-text-stroke: 1px #000000;
+}
+
+body.animation-display .board-intro-panel h1 {
+  transition:
+    opacity 1650ms ease,
+    transform 1650ms ease;
+}
+
+body.animation-display .board-intro-panel.is-resetting h1 {
+  transition: none;
+}
+
+body.animation-display .board-intro-panel.is-category .board-intro-title {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+body.animation-display .board-intro-panel.is-category .board-intro-category {
+  opacity: 1;
+  transform: scale(1);
+}
+
+body.animation-display .board-intro.is-pushing .board-intro-panel {
+  transition: transform 1400ms cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
 .board-cell {
   min-width: 0;
   display: grid;
@@ -98,6 +254,13 @@ main {
   overflow-wrap: anywhere;
 }
 
+body.animation-display .board-cell {
+  border: 3px solid #080d24;
+  background:
+    radial-gradient(ellipse at 28% 18%, #2455c2 0%, #1741a7 48%, #102d79 100%);
+  box-shadow: inset 0 0 16px #75a0ff26;
+}
+
 .board-category {
   color: #ffffff;
   font-size: clamp(0.7rem, 1.4vw, 1.4rem);
@@ -105,10 +268,27 @@ main {
   text-transform: uppercase;
 }
 
+body.animation-display .board-category {
+  color: #fff1e8;
+  font-family: "Arial Black", Arial, Helvetica, sans-serif;
+  font-size: clamp(1rem, 1.8vw, 2rem);
+  text-shadow: 2px 3px 0 #000000, 0 0 4px #00000080;
+}
+
 .board-question {
   color: #ffd21a;
   font-size: clamp(1.5rem, 4vw, 4rem);
   font-weight: 900;
+}
+
+body.animation-display .board-question {
+  color: #ffd12d;
+  font-family: "Arial Black", Arial, Helvetica, sans-serif;
+  font-size: clamp(2.2rem, 5vw, 5rem);
+  text-shadow:
+    2px 3px 0 #000000,
+    0 0 5px #00000080;
+  -webkit-text-stroke: 1.5px #000000;
 }
 
 .board-question.used {
@@ -160,6 +340,73 @@ main {
 .question-feedback {
   min-height: 1.5em;
   font-size: clamp(1rem, 2vw, 1.75rem);
+}
+
+body.animation-display .selected-question {
+  z-index: 6;
+  padding: clamp(2rem, 7vw, 8rem);
+  overflow: auto;
+  border: 9px solid #10142c;
+  background:
+    radial-gradient(circle at 8% 12%, #cbdcff 1px, transparent 1.6px),
+    radial-gradient(circle at 19% 46%, #9dbbff 1px, transparent 1.7px),
+    radial-gradient(circle at 28% 22%, #d8e5ff 1px, transparent 1.5px),
+    radial-gradient(circle at 39% 78%, #b8ceff 1px, transparent 1.7px),
+    radial-gradient(circle at 52% 18%, #d8e5ff 1px, transparent 1.6px),
+    radial-gradient(circle at 64% 57%, #a9c5ff 1px, transparent 1.7px),
+    radial-gradient(circle at 76% 30%, #e0eaff 1px, transparent 1.5px),
+    radial-gradient(circle at 88% 73%, #b4caff 1px, transparent 1.7px),
+    radial-gradient(ellipse at 46% 34%, #255bce 0%, #123a9c 45%, #07183f 100%);
+  box-shadow:
+    inset 0 0 0 3px #c47838,
+    inset 0 0 90px #02081799,
+    0 0 34px #00000099;
+  transform-origin:
+    var(--question-pop-origin-x, 50vw)
+    var(--question-pop-origin-y, 50vh);
+}
+
+body.animation-display .selected-question.is-popping {
+  animation: animation-question-pop 1100ms
+    cubic-bezier(0.2, 0.75, 0.25, 1) both;
+}
+
+@keyframes animation-question-pop {
+  from {
+    transform:
+      scale(
+        var(--question-pop-scale-x, 0.16),
+        var(--question-pop-scale-y, 0.16)
+      );
+    border-radius: 0.75rem;
+  }
+  to {
+    transform: scale(1, 1);
+    border-radius: 0;
+  }
+}
+
+body.animation-display .question-copy {
+  max-width: 90vw;
+  color: #ffe8de;
+  font-family: "Arial Black", Arial, Helvetica, sans-serif;
+  font-size: clamp(4.5rem, 16.5vw, 15rem);
+  font-weight: 900;
+  letter-spacing: -0.055em;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+  text-shadow:
+    2px 3px 0 #000000,
+    5px 6px 0 #000000,
+    0 16px 30px #000000b3;
+  text-transform: uppercase;
+  -webkit-text-stroke: 2px #000000;
+}
+
+body.animation-display .question-feedback {
+  color: #fff1e9;
+  font-size: clamp(1rem, 2vw, 1.75rem);
+  text-shadow: 1px 2px 0 #000000, 0 0 6px #00000099;
 }
 
 .scoreboard-screen {

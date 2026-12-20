@@ -2,7 +2,19 @@
 
 (() => {
   const display = document.body.dataset.display;
-  const QUESTION_ANIMATION_DURATION_MS = 1000 / 1.3;
+  const BOARD_INTRO_STORAGE_KEY = "vabanque-animation-display-intro-id";
+  const QUESTION_REVEAL_GROUPS = [
+    [
+      [1, 2], [1, 4], [2, 5], [2, 6], [3, 1],
+      [3, 4], [4, 2], [4, 3], [5, 1], [5, 6],
+    ],
+    [[1, 1], [3, 2], [2, 3], [5, 4], [4, 5]],
+    [[4, 1], [2, 2], [5, 3], [3, 5], [1, 6]],
+    [[1, 3], [3, 3], [5, 5], [4, 6]],
+  ];
+  const INTRO_COVER_DURATION_MS = 1400;
+  const CATEGORY_FADE_DURATION_MS = 1650;
+  const CATEGORY_DISPLAY_DURATION_MS = 3000;
   const connectionState = document.getElementById("connection-state");
   const seenEventIds = new Set();
   let stateVersion = -1;
@@ -10,7 +22,11 @@
   let reconnectTimer = null;
   let socket = null;
   let currentState = null;
-  let animatedAnswerQuestionId = null;
+  let introGameId = "";
+  let introRunToken = 0;
+  let introAnimationStarted = false;
+  let animationSelectedQuestionId = null;
+  let completedBoardIntroId = "";
 
   function setConnectionMessage(message) {
     if (connectionState) connectionState.textContent = message;
@@ -63,7 +79,7 @@
             state.question_display_full_screen,
           );
         } else if (event.type !== "SCORE_UPDATED") {
-          renderQuestionDisplay(state, event.type);
+          renderQuestionDisplay(state);
         }
       }
       if (display === "scoreboard") {
@@ -81,6 +97,9 @@
         ) {
           renderScoreboard(state);
         }
+      }
+      if (display === "animation") {
+        renderAnimationDisplay(state);
       }
       if (display === "controller") notifyController(stateVersion);
     });
@@ -129,16 +148,11 @@
     if (button && !button.disabled) button.click();
   }
 
-  function renderQuestionDisplay(state, eventType) {
+  function renderQuestionDisplay(state) {
     setFullscreenClass("question-fullscreen", state.question_display_full_screen);
     const welcome = document.getElementById("welcome-screen");
     const questionScreen = document.getElementById("question-screen");
     const finishedScreen = document.getElementById("finished-screen");
-    if (state.selected_question_id === null) {
-      animatedAnswerQuestionId = null;
-    } else if (eventType === "QUESTION_SELECTED") {
-      animatedAnswerQuestionId = state.selected_question_id;
-    }
 
     if (state.status === "not_started") {
       welcome.classList.remove("hidden");
@@ -156,23 +170,17 @@
     }
 
     finishedScreen.classList.add("hidden");
-    questionScreen.classList.remove("hidden");
     if (state.selected_question_id === null) {
+      document.getElementById("selected-question").classList.add("hidden");
       renderBoard(state);
       document.getElementById("question-board").classList.remove("hidden");
-      document.getElementById("selected-question").classList.add("hidden");
+      questionScreen.classList.remove("hidden");
       return;
     }
 
     const board = document.getElementById("question-board");
-    const sourceTile =
-      eventType === "QUESTION_SELECTED"
-        ? Array.from(board.children).find(
-            (cell) => cell.dataset.questionId === state.selected_question_id,
-          )
-        : null;
-    const sourceRect = sourceTile ? sourceTile.getBoundingClientRect() : null;
     board.classList.add("hidden");
+    questionScreen.classList.remove("hidden");
     const selected = document.getElementById("selected-question");
     selected.classList.remove("hidden");
     document.getElementById("selected-category").textContent =
@@ -182,28 +190,230 @@
     const questionText = document.getElementById("question-text");
     questionText.textContent = state.question_text;
     questionText.classList.toggle("hidden", !state.question_revealed);
-    const answerText = document.getElementById("answer-text");
-    answerText.textContent = state.answer_text;
-    answerText.classList.toggle(
-      "hidden",
-      !state.answer_revealed &&
-        animatedAnswerQuestionId !== state.selected_question_id,
-    );
     document.getElementById("question-feedback").textContent =
       state.feedback || "";
-    if (sourceRect) {
-      animateQuestionFromTile(selected, sourceRect);
+  }
+
+  function renderAnimationDisplay(state) {
+    const welcome = document.getElementById("welcome-screen");
+    const questionScreen = document.getElementById("question-screen");
+    const board = document.getElementById("question-board");
+    const intro = document.getElementById("board-intro");
+
+    if (state.status === "not_started") {
+      cancelBoardIntro();
+      introGameId = "";
+      animationSelectedQuestionId = null;
+      document.getElementById("selected-question").classList.add("hidden");
+      welcome.classList.remove("hidden");
+      questionScreen.classList.add("hidden");
+      intro.classList.add("hidden");
+      board.classList.add("hidden");
+      return;
+    }
+
+    if (state.selected_question_id !== null) {
+      renderAnimationSelectedQuestion(state);
+      return;
+    }
+
+    animationSelectedQuestionId = null;
+    document.getElementById("selected-question").classList.add("hidden");
+    if (!state.board_animation_id) {
+      if (introGameId !== state.game_id) {
+        cancelBoardIntro();
+        introGameId = "";
+        intro.classList.add("hidden");
+        board.classList.add("hidden");
+      }
+      welcome.classList.remove("hidden");
+      questionScreen.classList.add("hidden");
+      return;
+    }
+
+    welcome.classList.add("hidden");
+    questionScreen.classList.remove("hidden");
+    if (hasCompletedBoardIntro(state.board_animation_id)) {
+      if (introGameId !== state.game_id) {
+        cancelBoardIntro();
+        introGameId = state.game_id;
+      }
+      intro.classList.add("hidden");
+      renderBoard(state);
+      board.classList.remove("hidden");
+      return;
+    }
+
+    prepareBoardIntro(state);
+    if (!introAnimationStarted) startBoardIntro();
+  }
+
+  function renderAnimationSelectedQuestion(state) {
+    const welcome = document.getElementById("welcome-screen");
+    const questionScreen = document.getElementById("question-screen");
+    const board = document.getElementById("question-board");
+    const intro = document.getElementById("board-intro");
+    const selected = document.getElementById("selected-question");
+    const questionId = state.selected_question_id;
+
+    welcome.classList.add("hidden");
+    questionScreen.classList.remove("hidden");
+    intro.classList.add("hidden");
+
+    if (animationSelectedQuestionId !== questionId) {
+      cancelBoardIntro();
+      if (state.board_animation_id) {
+        rememberBoardIntro(state.board_animation_id);
+      }
+
+      renderBoard(state);
+      board.classList.remove("hidden");
+      selected.classList.remove("hidden", "is-popping");
+      const selectedCell = [...board.querySelectorAll(".board-question")].find(
+        (cell) => cell.dataset.questionId === questionId,
+      );
+      if (selectedCell) {
+        const cellBounds = selectedCell.getBoundingClientRect();
+        const viewportWidth = window.innerWidth;
+        const viewportHeight = window.innerHeight;
+        if (
+          cellBounds.width > 0 &&
+          cellBounds.height > 0 &&
+          viewportWidth > 0 &&
+          viewportHeight > 0
+        ) {
+          selected.style.setProperty(
+            "--question-pop-origin-x",
+            `${cellBounds.left + cellBounds.width / 2}px`,
+          );
+          selected.style.setProperty(
+            "--question-pop-origin-y",
+            `${cellBounds.top + cellBounds.height / 2}px`,
+          );
+          selected.style.setProperty(
+            "--question-pop-scale-x",
+            String(cellBounds.width / viewportWidth),
+          );
+          selected.style.setProperty(
+            "--question-pop-scale-y",
+            String(cellBounds.height / viewportHeight),
+          );
+          void selected.offsetWidth;
+          selected.classList.add("is-popping");
+        } else {
+          console.error("The selected question tile has no visible bounds.");
+          setConnectionMessage(
+            "The selected question could not be animated from its board cell.",
+          );
+        }
+      } else {
+        console.error("Could not find the selected Vabanque question tile:", {
+          questionId,
+        });
+        setConnectionMessage(
+          "The selected question could not be animated from its board cell.",
+        );
+      }
+      animationSelectedQuestionId = questionId;
+    }
+
+    const questionText = document.getElementById("question-text");
+    questionText.textContent = state.question_text;
+    questionText.classList.toggle("hidden", !state.question_revealed);
+  }
+
+  function hasCompletedBoardIntro(animationId) {
+    if (typeof animationId !== "string" || !animationId) return false;
+    if (completedBoardIntroId === animationId) return true;
+    try {
+      const completed =
+        window.localStorage.getItem(BOARD_INTRO_STORAGE_KEY) === animationId;
+      if (completed) completedBoardIntroId = animationId;
+      return completed;
+    } catch (error) {
+      console.error("Could not read the Vabanque intro state:", error);
+      setConnectionMessage("The question-board intro could not be remembered.");
+      return false;
     }
   }
 
-  function renderBoard(state) {
+  function rememberBoardIntro(animationId) {
+    if (typeof animationId !== "string" || !animationId) return;
+    completedBoardIntroId = animationId;
+    try {
+      window.localStorage.setItem(BOARD_INTRO_STORAGE_KEY, animationId);
+    } catch (error) {
+      console.error("Could not save the Vabanque intro state:", error);
+      setConnectionMessage("The question-board intro could not be remembered.");
+    }
+  }
+
+  function prepareBoardIntro(state) {
+    const gameId =
+      typeof state.game_id === "string" && state.game_id
+        ? state.game_id
+        : null;
+    if (introGameId !== gameId) {
+      cancelBoardIntro();
+      introGameId = gameId;
+      introAnimationStarted = false;
+      const intro = document.getElementById("board-intro");
+      const currentPanel = document.getElementById("board-intro-current");
+      const nextPanel = document.getElementById("board-intro-next");
+      intro.classList.remove("is-pushing");
+      currentPanel.classList.remove("is-category");
+      nextPanel.classList.remove("is-category");
+      currentPanel.style.transform = "translateX(0)";
+      nextPanel.style.transform = "translateX(100%)";
+      currentPanel.setAttribute("aria-hidden", "false");
+      nextPanel.setAttribute("aria-hidden", "true");
+      const introTitle = currentPanel.querySelector(".board-intro-title");
+      const introCategory = currentPanel.querySelector(".board-intro-category");
+      introTitle.textContent = "VA BANQUE!";
+      introTitle.setAttribute("aria-hidden", "false");
+      introCategory.textContent = "";
+      introCategory.setAttribute("aria-hidden", "true");
+      renderBoard(state, {
+        categoryLabels: Array(6).fill("Va Banque!"),
+        concealedQuestionIds: allQuestionIds(state.current_round),
+      });
+    }
+
+    document.getElementById("question-board").classList.add("hidden");
+    document.getElementById("selected-question")?.classList.add("hidden");
+    document.getElementById("board-intro").classList.remove("hidden");
+  }
+
+  function cancelBoardIntro() {
+    introRunToken += 1;
+    introAnimationStarted = false;
+  }
+
+  function allQuestionIds(roundNumber) {
+    const questionIds = new Set();
+    for (let question = 1; question <= 5; question += 1) {
+      for (let category = 1; category <= 6; category += 1) {
+        questionIds.add(
+          `round_${roundNumber}_category_${category}_question_${question}`,
+        );
+      }
+    }
+    return questionIds;
+  }
+
+  function renderBoard(
+    state,
+    { categoryLabels = null, concealedQuestionIds = new Set() } = {},
+  ) {
     const board = document.getElementById("question-board");
     const used = new Set(state.used_question_ids);
     const cells = [];
     for (let category = 1; category <= 6; category += 1) {
       const cell = document.createElement("div");
       cell.className = "board-cell board-category";
-      cell.textContent = `Category ${category}`;
+      cell.textContent = categoryLabels
+        ? categoryLabels[category - 1]
+        : categoryName(state, category);
       cells.push(cell);
     }
     for (let question = 1; question <= 5; question += 1) {
@@ -213,12 +423,176 @@
         const cell = document.createElement("div");
         cell.className = "board-cell board-question";
         cell.dataset.questionId = id;
+        cell.dataset.points = `${question * 100}`;
         cell.classList.toggle("used", used.has(id));
-        cell.textContent = used.has(id) ? "" : `${question * 100}`;
+        cell.textContent =
+          used.has(id) || concealedQuestionIds.has(id)
+            ? ""
+            : cell.dataset.points;
         cells.push(cell);
       }
     }
     board.replaceChildren(...cells);
+  }
+
+  function categoryName(state, categoryNumber) {
+    const category = state.quiz_categories?.[categoryNumber - 1]?.category;
+    return typeof category === "string" && category.trim()
+      ? category
+      : `Category ${categoryNumber}`;
+  }
+
+  function revealQuestionCoordinates(coordinates) {
+    const board = document.getElementById("question-board");
+    for (const [question, category] of coordinates) {
+      const cellIndex = 6 + (question - 1) * 6 + (category - 1);
+      const cell = board.children[cellIndex];
+      if (!cell) {
+        console.error("Could not find a Vabanque question tile:", {
+          question,
+          category,
+        });
+        setConnectionMessage("The question-board animation could not continue.");
+        return;
+      }
+      if (!cell.classList.contains("used")) {
+        cell.textContent = cell.dataset.points || "";
+      }
+    }
+  }
+
+  function introIsCurrent(gameId, runToken) {
+    return (
+      introRunToken === runToken &&
+      currentState !== null &&
+      (currentState.status === "active" ||
+        currentState.status === "finished") &&
+      currentState.game_id === gameId
+    );
+  }
+
+  function delay(milliseconds) {
+    return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
+  }
+
+  async function runBoardIntro(gameId, runToken) {
+    const intro = document.getElementById("board-intro");
+    const board = document.getElementById("question-board");
+    let currentPanel = document.getElementById("board-intro-current");
+    let incomingPanel = document.getElementById("board-intro-next");
+
+    await delay(500);
+    if (!introIsCurrent(gameId, runToken)) return;
+    intro.classList.add("hidden");
+    board.classList.remove("hidden");
+    revealQuestionCoordinates(QUESTION_REVEAL_GROUPS[0]);
+
+    for (let groupIndex = 1; groupIndex < QUESTION_REVEAL_GROUPS.length; groupIndex += 1) {
+      await delay(500);
+      if (!introIsCurrent(gameId, runToken)) return;
+      revealQuestionCoordinates(QUESTION_REVEAL_GROUPS[groupIndex]);
+    }
+
+    const alreadyRevealed = new Set(
+      QUESTION_REVEAL_GROUPS.flat().map(
+        ([question, category]) => `${question},${category}`,
+      ),
+    );
+    const remainingCoordinates = [];
+    for (let question = 1; question <= 5; question += 1) {
+      for (let category = 1; category <= 6; category += 1) {
+        if (!alreadyRevealed.has(`${question},${category}`)) {
+          remainingCoordinates.push([question, category]);
+        }
+      }
+    }
+
+    await delay(500);
+    if (!introIsCurrent(gameId, runToken)) return;
+    revealQuestionCoordinates(remainingCoordinates);
+
+    await delay(1000);
+    if (!introIsCurrent(gameId, runToken)) return;
+    board.classList.add("hidden");
+    intro.classList.remove("hidden");
+
+    await delay(1500);
+    if (!introIsCurrent(gameId, runToken)) return;
+    let introTitle = currentPanel.querySelector(".board-intro-title");
+    let introCategory = currentPanel.querySelector(".board-intro-category");
+    introCategory.textContent = categoryName(state, 1);
+    introCategory.setAttribute("aria-hidden", "false");
+    introTitle.setAttribute("aria-hidden", "true");
+    currentPanel.classList.add("is-category");
+    await delay(CATEGORY_FADE_DURATION_MS);
+    if (!introIsCurrent(gameId, runToken)) return;
+    await delay(CATEGORY_DISPLAY_DURATION_MS);
+
+    for (let category = 2; category <= 6; category += 1) {
+      if (!introIsCurrent(gameId, runToken)) return;
+      intro.classList.remove("is-pushing");
+      incomingPanel.classList.add("is-resetting");
+      incomingPanel.classList.remove("is-category");
+      incomingPanel.style.transform = "translateX(100%)";
+      incomingPanel.querySelector(".board-intro-title").setAttribute(
+        "aria-hidden",
+        "false",
+      );
+      const incomingCategory = incomingPanel.querySelector(
+        ".board-intro-category",
+      );
+      incomingCategory.textContent = "";
+      incomingCategory.setAttribute("aria-hidden", "true");
+      incomingPanel.setAttribute("aria-hidden", "false");
+      currentPanel.setAttribute("aria-hidden", "true");
+      void incomingPanel.offsetWidth;
+      incomingPanel.classList.remove("is-resetting");
+      intro.classList.add("is-pushing");
+      void currentPanel.offsetWidth;
+      currentPanel.style.transform = "translateX(-100%)";
+      incomingPanel.style.transform = "translateX(0)";
+      await delay(INTRO_COVER_DURATION_MS);
+      if (!introIsCurrent(gameId, runToken)) return;
+      intro.classList.remove("is-pushing");
+      [currentPanel, incomingPanel] = [incomingPanel, currentPanel];
+      introTitle = currentPanel.querySelector(".board-intro-title");
+      introCategory = currentPanel.querySelector(".board-intro-category");
+      introCategory.textContent = categoryName(state, category);
+      introCategory.setAttribute("aria-hidden", "false");
+      introTitle.setAttribute("aria-hidden", "true");
+      currentPanel.classList.add("is-category");
+      await delay(CATEGORY_FADE_DURATION_MS);
+      if (!introIsCurrent(gameId, runToken)) return;
+      await delay(CATEGORY_DISPLAY_DURATION_MS);
+    }
+
+    if (!introIsCurrent(gameId, runToken)) return;
+    intro.classList.add("hidden");
+    renderBoard(currentState);
+    board.classList.remove("hidden");
+    rememberBoardIntro(currentState.board_animation_id);
+  }
+
+  function startBoardIntro() {
+    if (
+      display !== "animation" ||
+      introAnimationStarted ||
+      !currentState ||
+      (currentState.status !== "active" &&
+        currentState.status !== "finished") ||
+      !currentState.board_animation_id
+    ) {
+      return;
+    }
+    const gameId =
+      typeof currentState.game_id === "string" && currentState.game_id
+        ? currentState.game_id
+        : null;
+    if (introGameId !== gameId) return;
+
+    introAnimationStarted = true;
+    const runToken = ++introRunToken;
+    void runBoardIntro(gameId, runToken);
   }
 
   function renderScoreboard(state) {
@@ -284,32 +658,6 @@
         line.textContent = `${team.name}: ${Number(team.score).toLocaleString()}`;
         finalScores.appendChild(line);
       });
-  }
-
-  function animateQuestionFromTile(element, sourceRect) {
-    if (typeof element.animate !== "function") return;
-
-    const scaleX = sourceRect.width / window.innerWidth;
-    const scaleY = sourceRect.height / window.innerHeight;
-    element.style.transformOrigin = "top left";
-    element.animate(
-      [
-        {
-          transform:
-            `translate3d(${sourceRect.left}px, ${sourceRect.top}px, 0) ` +
-            `scale(${scaleX}, ${scaleY})`,
-          borderRadius: "2px",
-        },
-        {
-          transform: "translate3d(0, 0, 0) scale(1, 1)",
-          borderRadius: "0",
-        },
-      ],
-      {
-        duration: QUESTION_ANIMATION_DURATION_MS,
-        easing: "cubic-bezier(0.22, 0.61, 0.36, 1)",
-      },
-    );
   }
 
   function setFullscreenClass(className, enabled) {

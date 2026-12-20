@@ -12,11 +12,13 @@ from features.vabanque_game.state import (
     SOUND_DURATION_SECONDS,
     AnswerResult,
     GameState,
+    QuizCategory,
+    QuizQuestion,
     QuestionHistoryEntry,
     Team,
     initial_game_state,
-    question_for_id,
-    questions_for_round,
+    question_for_game_state,
+    questions_for_game_state,
 )
 
 
@@ -36,6 +38,80 @@ def _required_int(payload: dict[str, Any], key: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise InvalidGameCommand(f"Command requires a whole-number {key}.")
     return value
+
+
+def _required_quiz_categories(
+    payload: dict[str, Any],
+) -> tuple[QuizCategory, ...]:
+    categories = payload.get("quiz_categories")
+    if not isinstance(categories, list) or len(categories) != 6:
+        raise InvalidGameCommand(
+            "Select exactly six categories from the saved inventory."
+        )
+
+    selected_categories: list[QuizCategory] = []
+    seen_record_ids: set[int] = set()
+    for category in categories:
+        if not isinstance(category, dict):
+            raise InvalidGameCommand(
+                "The saved category selection is invalid."
+            )
+        record_id = category.get("source_record_id")
+        name = category.get("category")
+        hierarchy = category.get("level_1_hierarchy")
+        questions = category.get("questions")
+        if (
+            isinstance(record_id, bool)
+            or not isinstance(record_id, int)
+            or record_id < 1
+            or record_id in seen_record_ids
+        ):
+            raise InvalidGameCommand(
+                "Selected saved categories must have unique record IDs."
+            )
+        if not isinstance(name, str) or not name.strip():
+            raise InvalidGameCommand(
+                "Every selected saved category must have a name."
+            )
+        if not isinstance(hierarchy, str) or not hierarchy.strip():
+            raise InvalidGameCommand(
+                "Every selected saved category must have a hierarchy."
+            )
+        if not isinstance(questions, list) or len(questions) != 5:
+            raise InvalidGameCommand(
+                "Each selected category must contain exactly five questions."
+            )
+
+        selected_questions: list[QuizQuestion] = []
+        for question in questions:
+            if not isinstance(question, dict):
+                raise InvalidGameCommand(
+                    "A selected category contains an invalid question."
+                )
+            clue = question.get("clue")
+            answer = question.get("answer")
+            if not isinstance(clue, str) or not clue.strip():
+                raise InvalidGameCommand(
+                    "Each selected question must contain a clue."
+                )
+            if not isinstance(answer, str) or not answer.strip():
+                raise InvalidGameCommand(
+                    "Each selected question must contain an answer."
+                )
+            selected_questions.append(
+                QuizQuestion(clue=clue.strip(), answer=answer.strip())
+            )
+
+        selected_categories.append(
+            QuizCategory(
+                source_record_id=record_id,
+                category=name.strip(),
+                level_1_hierarchy=hierarchy.strip(),
+                questions=tuple(selected_questions),
+            )
+        )
+        seen_record_ids.add(record_id)
+    return tuple(selected_categories)
 
 
 def _require_active_game(game_state: GameState) -> None:
@@ -87,6 +163,7 @@ def transition_game_state(
             raise InvalidGameCommand(
                 "Team names must contain between 1 and 24 characters."
             )
+        quiz_categories = _required_quiz_categories(payload)
         started = initial_game_state(state_version=current.state_version)
         teams = tuple(
             Team(team.team_id, name)
@@ -96,7 +173,13 @@ def transition_game_state(
             replace(
                 started,
                 status="active",
+                game_id=uuid4().hex,
                 teams=(teams[0], teams[1], teams[2]),
+                quiz_categories=quiz_categories,
+                used_category_record_ids=tuple(
+                    category.source_record_id
+                    for category in quiz_categories
+                ),
                 question_display_full_screen=(
                     current.question_display_full_screen
                 ),
@@ -105,6 +188,21 @@ def transition_game_state(
                 ),
             ),
             "GAME_STARTED",
+        )
+
+    if command_type == "START_BOARD_ANIMATION":
+        _require_active_game(current)
+        if current.selected_question_id is not None:
+            raise InvalidGameCommand(
+                "Close the active question before starting the board animation."
+            )
+        if current.board_animation_id is not None:
+            raise InvalidGameCommand(
+                "The question-board animation has already started."
+            )
+        return (
+            replace(current, board_animation_id=uuid4().hex),
+            "BOARD_ANIMATION_STARTED",
         )
 
     if command_type == "RESET_GAME":
@@ -145,7 +243,7 @@ def transition_game_state(
             raise InvalidGameCommand("Close the active question first.")
         question_id = _required_string(payload, "question_id")
         try:
-            question = question_for_id(question_id)
+            question = question_for_game_state(current, question_id)
         except ValueError as error:
             raise InvalidGameCommand(str(error)) from error
         if question.round_number != current.current_round:
@@ -335,7 +433,10 @@ def transition_game_state(
         _require_question(current)
         if current.phase != "awaiting_host":
             raise InvalidGameCommand("The active question is not ready to close.")
-        question = question_for_id(current.selected_question_id or "")
+        question = question_for_game_state(
+            current,
+            current.selected_question_id or "",
+        )
         result = current.last_answer_result or (
             "no_answer" if current.buzzed_player_index is None else "incorrect"
         )
@@ -401,17 +502,36 @@ def transition_game_state(
             raise InvalidGameCommand("Close the active question first.")
         if any(
             question.question_id not in current.used_question_ids
-            for question in questions_for_round(current.current_round)
+            for question in questions_for_game_state(current)
         ):
             raise InvalidGameCommand(
                 "Finish the current board before starting the next round."
+            )
+        quiz_categories = _required_quiz_categories(payload)
+        used_record_ids = set(current.used_category_record_ids)
+        if any(
+            category.source_record_id in used_record_ids
+            for category in quiz_categories
+        ):
+            raise InvalidGameCommand(
+                "Choose six saved categories not used in previous rounds."
             )
         next_round = current.current_round + 1
         return (
             replace(
                 current,
                 current_round=next_round,
-                feedback=f"Round {next_round} started with a fresh board.",
+                quiz_categories=quiz_categories,
+                used_category_record_ids=(
+                    *current.used_category_record_ids,
+                    *(
+                        category.source_record_id
+                        for category in quiz_categories
+                    ),
+                ),
+                feedback=(
+                    f"Round {next_round} started with new categories."
+                ),
             ),
             "ROUND_CHANGED",
         )
