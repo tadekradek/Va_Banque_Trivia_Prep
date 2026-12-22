@@ -12,9 +12,18 @@ BUZZ_SECONDS = 4.5
 ANSWER_SECONDS = 5.0
 SOUND_DURATION_SECONDS = 33 * 1152 / 44100
 PLAYER_INDICES = (0, 1, 2)
+ANIMATION_FONT_SCALE_MIN = 50
+ANIMATION_FONT_SCALE_MAX = 200
+ANIMATION_FONT_SCALE_STEP = 5
+BUZZER_KEY_PLAYER_MAP = {
+    "ControlLeft": 0,
+    "Space": 1,
+    "NumpadEnter": 2,
+}
 
 GameStatus = Literal["not_started", "active", "finished"]
 GamePhase = Literal["ready", "reading", "buzz_open", "answering", "awaiting_host"]
+BuzzerState = Literal["CLOSED", "OPEN", "LOCKED"]
 AnswerResult = Literal["correct", "incorrect", "no_answer"]
 
 
@@ -63,6 +72,24 @@ class QuestionHistoryEntry:
 
 
 @dataclass(frozen=True)
+class ScoreChange:
+    question_id: str | None
+    team_index: int
+    delta: int
+    source: Literal["question", "manual"] = "manual"
+
+
+@dataclass(frozen=True)
+class AnimationFontSettings:
+    opening_title: int = 100
+    sliding_title: int = 100
+    sliding_category: int = 100
+    board_values: int = 100
+    board_categories: int = 100
+    selected_question: int = 100
+
+
+@dataclass(frozen=True)
 class GameState:
     status: GameStatus
     game_id: str | None
@@ -78,6 +105,7 @@ class GameState:
     question_revealed: bool
     answer_revealed: bool
     phase: GamePhase
+    buzzer_state: BuzzerState
     eligible_player_indices: tuple[int, ...]
     buzzed_player_index: int | None
     timer_deadline: float | None
@@ -90,6 +118,8 @@ class GameState:
     state_version: int = 0
     quiz_categories: tuple[QuizCategory, ...] = ()
     used_category_record_ids: tuple[int, ...] = ()
+    score_history: tuple[ScoreChange, ...] = ()
+    animation_font_settings: AnimationFontSettings = AnimationFontSettings()
 
     @property
     def started(self) -> bool:
@@ -116,6 +146,16 @@ class GameState:
             if question.question_id not in used_question_ids
         )
 
+    @property
+    def timer_started_at(self) -> float | None:
+        if self.sound_at is None:
+            return None
+        if self.phase == "buzz_open":
+            return self.sound_at - BUZZ_SECONDS
+        if self.phase == "answering":
+            return self.sound_at - ANSWER_SECONDS
+        return None
+
 
 def initial_game_state(*, state_version: int = 0) -> GameState:
     return GameState(
@@ -137,6 +177,7 @@ def initial_game_state(*, state_version: int = 0) -> GameState:
         question_revealed=False,
         answer_revealed=False,
         phase="ready",
+        buzzer_state="CLOSED",
         eligible_player_indices=PLAYER_INDICES,
         buzzed_player_index=None,
         timer_deadline=None,
@@ -250,9 +291,13 @@ def question_for_game_state(
 
 def game_state_to_dict(game_state: GameState) -> dict[str, object]:
     result = asdict(game_state)
+    result["timer_started_at"] = game_state.timer_started_at
     result["teams"] = [asdict(team) for team in game_state.teams]
     result["question_history"] = [
         asdict(entry) for entry in game_state.question_history
+    ]
+    result["score_history"] = [
+        asdict(entry) for entry in game_state.score_history
     ]
     result["used_question_ids"] = list(game_state.used_question_ids)
     result["unused_question_ids"] = list(game_state.unused_question_ids)
@@ -351,6 +396,23 @@ def _quiz_categories_from_value(
     return tuple(categories)
 
 
+def _animation_font_setting(
+    values: dict[str, object],
+    setting_name: str,
+) -> int:
+    setting = values.get(setting_name, 100)
+    if (
+        isinstance(setting, bool)
+        or not isinstance(setting, int)
+        or not ANIMATION_FONT_SCALE_MIN <= setting <= ANIMATION_FONT_SCALE_MAX
+        or (setting - ANIMATION_FONT_SCALE_MIN) % ANIMATION_FONT_SCALE_STEP
+    ):
+        raise ValueError(
+            f"Animation font setting {setting_name!r} is invalid."
+        )
+    return setting
+
+
 def game_state_from_dict(value: dict[str, object]) -> GameState:
     raw_teams = value.get("teams")
     raw_history = value.get("question_history")
@@ -384,6 +446,68 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
     )
     if len(history) != len(raw_history):
         raise ValueError("Vabanque game state contains invalid question history.")
+    raw_font_settings = value.get("animation_font_settings", {})
+    if not isinstance(raw_font_settings, dict):
+        raise ValueError("Vabanque animation font settings must be an object.")
+    animation_font_settings = AnimationFontSettings(
+        opening_title=_animation_font_setting(
+            raw_font_settings,
+            "opening_title",
+        ),
+        sliding_title=_animation_font_setting(
+            raw_font_settings,
+            "sliding_title",
+        ),
+        sliding_category=_animation_font_setting(
+            raw_font_settings,
+            "sliding_category",
+        ),
+        board_values=_animation_font_setting(
+            raw_font_settings,
+            "board_values",
+        ),
+        board_categories=_animation_font_setting(
+            raw_font_settings,
+            "board_categories",
+        ),
+        selected_question=_animation_font_setting(
+            raw_font_settings,
+            "selected_question",
+        ),
+    )
+    raw_score_history = value.get("score_history", [])
+    if not isinstance(raw_score_history, list):
+        raise ValueError("Vabanque score history must be a list.")
+    score_history_entries: list[ScoreChange] = []
+    for item in raw_score_history:
+        if not isinstance(item, dict):
+            raise ValueError("Vabanque game state contains invalid score history.")
+        question_id = item.get("question_id")
+        team_index = item.get("team_index")
+        delta = item.get("delta")
+        source = item.get("source", "manual")
+        if (
+            (question_id is not None and (
+                not isinstance(question_id, str) or not question_id.strip()
+            ))
+            or isinstance(team_index, bool)
+            or not isinstance(team_index, int)
+            or team_index not in PLAYER_INDICES
+            or isinstance(delta, bool)
+            or not isinstance(delta, int)
+            or delta == 0
+            or not isinstance(source, str)
+            or source not in {"question", "manual"}
+        ):
+            raise ValueError("Vabanque game state contains invalid score history.")
+        score_history_entries.append(
+            ScoreChange(
+                question_id=question_id,
+                team_index=team_index,
+                delta=delta,
+                source=cast(Literal["question", "manual"], source),
+            )
+        )
     quiz_categories = _quiz_categories_from_value(
         value.get("quiz_categories", [])
     )
@@ -426,6 +550,32 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
         "awaiting_host",
     }:
         raise ValueError(f"Unknown Vabanque game phase: {raw_phase}")
+    raw_buzzed_player_index = value.get("buzzed_player_index")
+    buzzed_player_index = (
+        int(raw_buzzed_player_index)
+        if raw_buzzed_player_index is not None
+        else None
+    )
+    raw_buzzer_state = value.get("buzzer_state")
+    if raw_buzzer_state is None:
+        buzzer_state = (
+            "OPEN"
+            if raw_phase == "buzz_open"
+            else (
+                "LOCKED"
+                if raw_phase == "answering"
+                or (
+                    raw_phase == "awaiting_host"
+                    and buzzed_player_index is not None
+                    and value.get("last_answer_result") != "correct"
+                )
+                else "CLOSED"
+            )
+        )
+    else:
+        buzzer_state = str(raw_buzzer_state)
+    if buzzer_state not in {"CLOSED", "OPEN", "LOCKED"}:
+        raise ValueError(f"Unknown Vabanque buzzer state: {buzzer_state}")
 
     return GameState(
         status=cast(GameStatus, raw_status),
@@ -461,12 +611,9 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
         question_revealed=bool(value["question_revealed"]),
         answer_revealed=bool(value["answer_revealed"]),
         phase=cast(GamePhase, raw_phase),
+        buzzer_state=cast(BuzzerState, buzzer_state),
         eligible_player_indices=eligible_player_indices,
-        buzzed_player_index=(
-            int(value["buzzed_player_index"])
-            if value.get("buzzed_player_index") is not None
-            else None
-        ),
+        buzzed_player_index=buzzed_player_index,
         timer_deadline=(
             float(value["timer_deadline"])
             if value.get("timer_deadline") is not None
@@ -497,4 +644,6 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
         state_version=int(value.get("state_version", 0)),
         quiz_categories=quiz_categories,
         used_category_record_ids=used_category_record_ids,
+        score_history=tuple(score_history_entries),
+        animation_font_settings=animation_font_settings,
     )

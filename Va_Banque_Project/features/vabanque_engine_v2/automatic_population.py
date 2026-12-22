@@ -83,7 +83,8 @@ def run_automatic_population(
     previous_questions_mode: str,
     type_prompt_history_path: Path,
     question_prompt_history_directory: Path,
-    api_key: str,
+    type_api_key: str,
+    question_api_key: str,
     set_step: Callable[[str], None],
 ) -> AutomaticPopulationResult:
     started_at = perf_counter()
@@ -110,7 +111,7 @@ def run_automatic_population(
         category_context,
         type_settings,
         type_prompt_history_path,
-        api_key,
+        type_api_key,
         token_usage,
         warnings,
     )
@@ -155,7 +156,7 @@ def run_automatic_population(
                 question_number,
             ),
             history_title=f"V2 Question {question_number}/5",
-            api_key=api_key,
+            api_key=question_api_key,
             token_usage=token_usage,
             warnings=warnings,
         )
@@ -286,6 +287,7 @@ def _run_chat_request(
         max_output_tokens=settings.max_output_tokens,
         reasoning_effort=settings.reasoning_effort,
         verbosity=settings.verbosity,
+        thinking_enabled=settings.thinking_enabled,
     )
     usage: dict[str, object] = {
         **response_statistics(response),

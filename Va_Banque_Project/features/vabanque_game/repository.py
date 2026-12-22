@@ -256,6 +256,22 @@ class SQLiteGameRepository:
                 in {"ready", "reading", "buzz_open", "answering", "awaiting_host"}
                 else "ready"
             )
+            buzzed_player_index = (
+                int(row["buzzed_player_index"])
+                if "buzzed_player_index" in row.keys()
+                and row["buzzed_player_index"] is not None
+                else None
+            )
+            buzzer_state = (
+                "OPEN"
+                if phase == "buzz_open"
+                else (
+                    "LOCKED"
+                    if phase in {"answering", "awaiting_host"}
+                    and buzzed_player_index is not None
+                    else "CLOSED"
+                )
+            )
             return replace(
                 state,
                 status="active" if bool(row["started"]) else "not_started",
@@ -274,13 +290,9 @@ class SQLiteGameRepository:
                 ),
                 question_revealed=active_question is not None,
                 phase=phase,
+                buzzer_state=buzzer_state,
                 eligible_player_indices=eligible,
-                buzzed_player_index=(
-                    int(row["buzzed_player_index"])
-                    if "buzzed_player_index" in row.keys()
-                    and row["buzzed_player_index"] is not None
-                    else None
-                ),
+                buzzed_player_index=buzzed_player_index,
                 timer_deadline=(
                     float(row["timer_deadline"])
                     if row["timer_deadline"] is not None

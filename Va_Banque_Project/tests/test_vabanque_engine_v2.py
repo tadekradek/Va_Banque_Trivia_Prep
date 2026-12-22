@@ -1255,3 +1255,158 @@ def test_v2_page_is_registered_under_engines(monkeypatch, tmp_path):
 
     assert not app.exception
     assert app.title[0].value == "Vabanque Engine v2"
+    app.switch_page("pages/vabanque_saved_categories.py").run()
+    assert not app.exception
+    assert app.title[0].value == "Saved Category Inventory"
+
+
+def test_v2_batch_population_uses_per_hierarchy_settings_and_keeps_successes(
+    monkeypatch,
+):
+    calls = []
+
+    def fake_run_automatic_population(**kwargs):
+        calls.append(kwargs)
+        if kwargs["level1_weights"]["ROOT2"] == 1.0:
+            raise ValueError("simulated category failure")
+        return v2_ui.AutomaticPopulationResult(
+            category="Generated category",
+            level_1_hierarchy="Root One",
+            record_id=73,
+            graph_dot="",
+            token_usage=(),
+            warnings=(),
+            duration_seconds=2.0,
+        )
+
+    monkeypatch.setattr(v2_ui, "load_dotenv", Mock())
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        v2_ui,
+        "run_automatic_population",
+        fake_run_automatic_population,
+    )
+    app = AppTest.from_string(
+        """
+import streamlit as st
+from features.vabanque_engine.data import Domain
+from features.vabanque_engine_v2.ui import _render_batch_population
+
+domains = (
+    Domain("ROOT1", None, "Root One", "Root One", 1, 1),
+    Domain("CHILD1", "ROOT1", "Child One", "Root One > Child", 2, 1),
+    Domain("LEAF1", "CHILD1", "Leaf One", "Root One > Child > Leaf", 3, 1),
+    Domain("ROOT2", None, "Root Two", "Root Two", 1, 1),
+    Domain("CHILD2", "ROOT2", "Child Two", "Root Two > Child", 2, 1),
+    Domain("LEAF2", "CHILD2", "Leaf Two", "Root Two > Child > Leaf", 3, 1),
+)
+_render_batch_population(domains, (domains[0], domains[3]))
+"""
+    ).run()
+
+    assert app.selectbox[0].value == "low"
+    app.selectbox[0].set_value("high").run()
+    app.multiselect[0].set_value(["ROOT1", "ROOT2"]).run()
+    next(
+        slider
+        for slider in app.slider
+        if slider.key
+        == "vabanque_engine_v2_batch_level2_probability_ROOT1"
+    ).set_value(0.2).run()
+    next(
+        slider
+        for slider in app.slider
+        if slider.key
+        == "vabanque_engine_v2_batch_level3_probability_ROOT1"
+    ).set_value(0.3).run()
+    next(
+        slider
+        for slider in app.slider
+        if slider.key
+        == "vabanque_engine_v2_batch_level2_probability_ROOT2"
+    ).set_value(0.7).run()
+    next(
+        slider
+        for slider in app.slider
+        if slider.key
+        == "vabanque_engine_v2_batch_level3_probability_ROOT2"
+    ).set_value(0.8).run()
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_v2_batch_generate"
+    ).click().run()
+
+    assert not app.exception
+    assert len(calls) == 2
+    assert calls[0]["level1_weights"] == {"ROOT1": 1.0, "ROOT2": 0.0}
+    assert calls[0]["level2_probability"] == pytest.approx(0.2)
+    assert calls[0]["level3_probability"] == pytest.approx(0.3)
+    assert calls[0]["type_settings"].reasoning_effort == "high"
+    assert calls[0]["question_settings"].reasoning_effort == "high"
+    assert calls[1]["level1_weights"] == {"ROOT1": 0.0, "ROOT2": 1.0}
+    assert calls[1]["level2_probability"] == pytest.approx(0.7)
+    assert calls[1]["level3_probability"] == pytest.approx(0.8)
+    assert calls[1]["type_settings"].reasoning_effort == "high"
+    assert calls[1]["question_settings"].reasoning_effort == "high"
+    assert len(app.session_state[v2_ui._BATCH_RESULTS_KEY]) == 1
+    assert app.session_state[v2_ui._BATCH_RESULTS_KEY][0].record_id == 73
+    assert app.session_state[v2_ui._BATCH_FAILURES_KEY] == (
+        (
+            "Root Two",
+            "Generating Category failed: simulated category failure",
+        ),
+    )
+
+
+def test_automatic_population_uses_selected_reasoning_level(monkeypatch):
+    calls = []
+
+    def fake_run_automatic_population(**kwargs):
+        calls.append(kwargs)
+        return v2_ui.AutomaticPopulationResult(
+            category="Generated category",
+            level_1_hierarchy="Root",
+            record_id=73,
+            graph_dot="",
+            token_usage=(),
+            warnings=(),
+            duration_seconds=2.0,
+        )
+
+    monkeypatch.setattr(v2_ui, "load_dotenv", Mock())
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(
+        v2_ui,
+        "run_automatic_population",
+        fake_run_automatic_population,
+    )
+    app = AppTest.from_string(
+        """
+import streamlit as st
+from features.vabanque_engine.data import Domain
+from features.vabanque_engine_v2.ui import _render_automatic_population
+
+domains = (Domain("ROOT", None, "Root", "Root", 1, 1),)
+st.session_state["vabanque_engine_v2_level1_weights"] = {"ROOT": 1.0}
+_render_automatic_population(domains, domains)
+"""
+    ).run()
+
+    reasoning_selector = next(
+        selectbox
+        for selectbox in app.selectbox
+        if selectbox.key == v2_ui._AUTOMATIC_REASONING_EFFORT_KEY
+    )
+    assert reasoning_selector.value == "low"
+    reasoning_selector.set_value("medium").run()
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_v2_automatic_population_generate"
+    ).click().run()
+
+    assert not app.exception
+    assert len(calls) == 1
+    assert calls[0]["type_settings"].reasoning_effort == "medium"
+    assert calls[0]["question_settings"].reasoning_effort == "medium"

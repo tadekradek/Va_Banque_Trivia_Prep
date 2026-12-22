@@ -1,12 +1,16 @@
 import os
 
 import streamlit as st
-from openai import APIError
 
 from features.study_assistant.context import MAX_MESSAGE_CHARS, build_context
 from shared.chatbot_instructions import load_chatbot_instructions
-from shared.openai_ui import render_openai_settings, render_token_usage
-from services.ai import create_response, response_statistics
+from shared.openai_ui import read_ai_settings, render_openai_settings, render_token_usage
+from services.ai import (
+    AI_API_ERRORS,
+    api_key_env_name,
+    create_response,
+    response_statistics,
+)
 
 
 _INSTRUCTIONS_FILE = "study_assistant_chat_1.txt"
@@ -26,9 +30,11 @@ def render() -> None:
     st.session_state.setdefault("study_assistant_messages", [])
 
     def render_chat(max_tokens: int) -> str | None:
+        history_turns = read_ai_settings("study_assistant").history_turns
         st.caption(
-            "Your question, instructions, model context, and up to 20 recent chat "
-            "messages are sent to OpenAI. Do not enter sensitive information."
+            "Your question, instructions, model context, and up to "
+            f"{history_turns * 2} recent chat messages are sent to the selected "
+            "model. Do not enter sensitive information."
         )
         history = st.session_state["study_assistant_messages"]
         for message in history:
@@ -78,12 +84,14 @@ def render() -> None:
     if not instructions.strip():
         st.error("Enter instructions before sending a question.")
         return
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    ai = read_ai_settings("study_assistant")
+    key_name = api_key_env_name(model)
+    api_key = os.getenv(key_name, "").strip()
     if not api_key:
-        st.error("OPENAI_API_KEY is missing. Add it to the project .env file.")
+        st.error(f"{key_name} is missing. Add it to the project .env file.")
         return
 
-    with st.spinner("Contacting OpenAI..."):
+    with st.spinner("Contacting model..."):
         try:
             response = create_response(
                 api_key=api_key,
@@ -91,14 +99,15 @@ def render() -> None:
                 instructions=instructions.strip(),
                 input=(
                     ([{"role": "user", "content": model_context}] if model_context.strip() else [])
-                    + build_context(history, question)
+                    + build_context(history, question, max_turns=ai.history_turns)
                 ),
                 max_output_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
                 verbosity=verbosity,
+                thinking_enabled=ai.thinking_enabled,
             )
-        except APIError as error:
-            st.error(f"OpenAI request failed: {error}")
+        except AI_API_ERRORS as error:
+            st.error(f"Model request failed: {error}")
             return
 
     stats = response_statistics(response)
@@ -114,13 +123,13 @@ def render() -> None:
             reasoning_tokens=stats["reasoning_tokens"],
         )
         st.error(
-            f"OpenAI response was not completed: {stats['status']}; "
+            f"Response was not completed: {stats['status']}; "
             f"reason: {stats['incomplete_reason'] or 'unavailable'}."
         )
         return
     answer = response.output_text.strip()
     if not answer:
-        st.error("OpenAI returned no text. Try another question or token limit.")
+        st.error("The model returned no text. Try another question or token limit.")
         return
 
     history.extend(

@@ -1,5 +1,6 @@
 streamlit>=1.36
 openai>=1.66
+anthropic>=2.24
 python-dotenv>=1.0
 spotipy>=2.25,<3
 Pillow>=9.1

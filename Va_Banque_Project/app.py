@@ -61,6 +61,10 @@ page = st.navigation(
                 "pages/vabanque_engine_v2.py",
                 title="Vabanque Engine v2",
             ),
+            st.Page(
+                "pages/vabanque_saved_categories.py",
+                title="Saved Category Inventory",
+            ),
         ],
     },
     position="sidebar",

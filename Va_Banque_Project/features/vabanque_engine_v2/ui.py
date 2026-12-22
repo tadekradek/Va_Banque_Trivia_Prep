@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-import os
 import sqlite3
 from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
-from openai import APIError
 
 from features.free_chat.ui import (
     OpenAIChatSettings,
@@ -71,8 +69,13 @@ from features.vabanque_engine_v2.types_database import (
     load_type_database_entry,
     save_type_database_entry,
 )
+from services.ai import AI_API_ERRORS, require_api_key
 from shared.config import PROJECT_DIR
-from shared.openai_ui import render_openai_settings, render_token_usage
+from shared.openai_ui import (
+    read_ai_settings,
+    render_openai_settings,
+    render_token_usage,
+)
 
 
 _CATEGORY_IDS_KEY = "vabanque_engine_v2_level1_ids"
@@ -163,6 +166,9 @@ _AUTOMATIC_LEVEL2_PROBABILITY_KEY = (
 _AUTOMATIC_LEVEL3_PROBABILITY_KEY = (
     "vabanque_engine_v2_automatic_population_level3_probability"
 )
+_AUTOMATIC_REASONING_EFFORT_KEY = (
+    "vabanque_engine_v2_automatic_population_reasoning_effort"
+)
 _AUTOMATIC_STATUS_KEY = "vabanque_engine_v2_automatic_population_status"
 _AUTOMATIC_ERROR_KEY = "vabanque_engine_v2_automatic_population_error"
 _AUTOMATIC_STEP_KEY = "vabanque_engine_v2_automatic_population_step"
@@ -179,6 +185,21 @@ _AUTOMATIC_TRANSIENT_KEYS = (
     _AUTOMATIC_DURATION_KEY,
     _AUTOMATIC_WARNINGS_KEY,
 )
+_BATCH_SELECTION_KEY = "vabanque_engine_v2_batch_level1_selection"
+_BATCH_LEVEL2_PROBABILITY_KEY_PREFIX = (
+    "vabanque_engine_v2_batch_level2_probability"
+)
+_BATCH_LEVEL3_PROBABILITY_KEY_PREFIX = (
+    "vabanque_engine_v2_batch_level3_probability"
+)
+_BATCH_REASONING_EFFORT_KEY = (
+    "vabanque_engine_v2_batch_reasoning_effort"
+)
+_BATCH_RESULTS_KEY = "vabanque_engine_v2_batch_results"
+_BATCH_FAILURES_KEY = "vabanque_engine_v2_batch_failures"
+_BATCH_ERROR_KEY = "vabanque_engine_v2_batch_error"
+_BATCH_STEP_KEY = "vabanque_engine_v2_batch_step"
+_REASONING_EFFORT_OPTIONS = ("low", "medium", "high")
 _QUESTION_FLOW_GRAPH_KEY = "vabanque_engine_v2_question_flow_graph"
 _QUESTION_FLOW_ERROR_KEY = "vabanque_engine_v2_question_flow_error"
 _CATEGORY_SAVE_STATUS_KEY = "vabanque_engine_v2_category_save_status"
@@ -306,6 +327,7 @@ def render() -> None:
     ):
         _render_question_flow_controls(domains)
     _render_automatic_population(domains, level1_domains)
+    _render_batch_population(domains, level1_domains)
 
 
 def _initialise_controls(level1_domains: tuple[Domain, ...]) -> None:
@@ -695,6 +717,7 @@ def _clear_v2_generator() -> None:
     clear_generator_state()
     _clear_question_flow_results()
     _clear_automatic_population_results()
+    _clear_batch_population_results()
 
 
 def _render_question_flow_controls(
@@ -956,6 +979,12 @@ def _render_automatic_population(
             format_func=labels.__getitem__,
             key=_AUTOMATIC_LEVEL1_MODE_KEY,
         )
+        st.selectbox(
+            "Model reasoning level",
+            options=_REASONING_EFFORT_OPTIONS,
+            index=0,
+            key=_AUTOMATIC_REASONING_EFFORT_KEY,
+        )
         st.slider(
             "Level 2 descent probability",
             min_value=0.0,
@@ -1018,6 +1047,249 @@ def _render_automatic_population(
     )
 
 
+def _render_batch_population(
+    domains: tuple[Domain, ...],
+    level1_domains: tuple[Domain, ...],
+) -> None:
+    level1_by_id = {
+        domain.domain_id: domain for domain in level1_domains
+    }
+    level1_names = {
+        domain_id: domain.domain_name
+        for domain_id, domain in level1_by_id.items()
+    }
+    children = children_by_parent(domains)
+    with st.expander(
+        "Generate Multiple Categories",
+        expanded=bool(
+            st.session_state.get(_BATCH_RESULTS_KEY)
+            or st.session_state.get(_BATCH_FAILURES_KEY)
+            or st.session_state.get(_BATCH_ERROR_KEY)
+        ),
+    ):
+        st.selectbox(
+            "Model reasoning level",
+            options=_REASONING_EFFORT_OPTIONS,
+            index=0,
+            key=_BATCH_REASONING_EFFORT_KEY,
+        )
+        selected_ids = st.multiselect(
+            "Level 1 hierarchies",
+            options=tuple(level1_by_id),
+            format_func=lambda domain_id: level1_names.get(
+                domain_id,
+                str(domain_id),
+            ),
+            key=_BATCH_SELECTION_KEY,
+        )
+        selected_domains = tuple(
+            level1_by_id[domain_id]
+            for domain_id in selected_ids
+            if domain_id in level1_by_id
+        )
+
+        probabilities: dict[str, tuple[float, float]] = {}
+        for domain in selected_domains:
+            with st.container(border=True):
+                st.markdown(f"**{domain.domain_name}**")
+                level2_domains = tuple(
+                    child
+                    for child in children.get(domain.domain_id, ())
+                    if child.hierarchy_level == 2
+                )
+                has_level3 = any(
+                    grandchild.hierarchy_level == 3
+                    for child in level2_domains
+                    for grandchild in children.get(child.domain_id, ())
+                )
+                level2_key = (
+                    f"{_BATCH_LEVEL2_PROBABILITY_KEY_PREFIX}_"
+                    f"{domain.domain_id}"
+                )
+                level3_key = (
+                    f"{_BATCH_LEVEL3_PROBABILITY_KEY_PREFIX}_"
+                    f"{domain.domain_id}"
+                )
+                if level2_key not in st.session_state:
+                    st.session_state[level2_key] = (
+                        _DEFAULT_DESCEND_PROBABILITY
+                    )
+                if level3_key not in st.session_state:
+                    st.session_state[level3_key] = (
+                        _DEFAULT_DESCEND_PROBABILITY
+                    )
+                controls = st.columns(2)
+                with controls[0]:
+                    level2_probability = st.slider(
+                        f"{domain.domain_name}: Level 2 descent probability",
+                        min_value=0.0,
+                        max_value=1.0,
+                        step=0.01,
+                        key=level2_key,
+                        disabled=not level2_domains,
+                    )
+                with controls[1]:
+                    level3_probability = st.slider(
+                        f"{domain.domain_name}: Level 3 descent probability",
+                        min_value=0.0,
+                        max_value=1.0,
+                        step=0.01,
+                        key=level3_key,
+                        disabled=not has_level3,
+                    )
+                probabilities[domain.domain_id] = (
+                    level2_probability,
+                    level3_probability,
+                )
+
+        progress_display = st.empty()
+        if st.button(
+            "Generate selected categories",
+            key="vabanque_engine_v2_batch_generate",
+            type="primary",
+            disabled=not selected_domains,
+        ):
+            _run_v2_batch_population(
+                domains=domains,
+                level1_domains=level1_domains,
+                selected_domains=selected_domains,
+                probabilities=probabilities,
+                progress_display=progress_display,
+            )
+            if (
+                st.session_state.get(_BATCH_RESULTS_KEY) is not None
+                or st.session_state.get(_BATCH_FAILURES_KEY) is not None
+                or st.session_state.get(_BATCH_ERROR_KEY)
+            ):
+                st.rerun()
+
+        setup_error = st.session_state.get(_BATCH_ERROR_KEY)
+        if setup_error:
+            st.error(setup_error)
+        results = st.session_state.get(_BATCH_RESULTS_KEY, ())
+        failures = st.session_state.get(_BATCH_FAILURES_KEY, ())
+        if results or failures:
+            st.info(
+                f"Batch complete: {len(results)} of "
+                f"{len(results) + len(failures)} categories saved."
+            )
+        for result in results:
+            st.success(
+                f"{result.level_1_hierarchy}: saved category "
+                f"'{result.category}' (record {result.record_id})."
+            )
+            st.caption(
+                f"Processing time: "
+                f"{_format_processing_duration(result.duration_seconds)}"
+            )
+            for warning in result.warnings:
+                st.warning(f"{result.level_1_hierarchy}: {warning}")
+        for hierarchy, error in failures:
+            st.error(f"{hierarchy} failed: {error}")
+
+
+def _run_v2_batch_population(
+    *,
+    domains: tuple[Domain, ...],
+    level1_domains: tuple[Domain, ...],
+    selected_domains: tuple[Domain, ...],
+    probabilities: dict[str, tuple[float, float]],
+    progress_display,
+) -> None:
+    _clear_batch_population_results()
+    st.session_state[question_generator_ui._expanded_key()] = False
+
+    try:
+        load_dotenv(PROJECT_DIR.parent / ".env", override=True)
+        reasoning_effort = _selected_reasoning_effort(
+            _BATCH_REASONING_EFFORT_KEY
+        )
+        type_settings = _automatic_type_settings(reasoning_effort)
+        question_settings = _automatic_question_settings(reasoning_effort)
+        type_api_key = require_api_key(type_settings.model)
+        question_api_key = require_api_key(question_settings.model)
+        previous_questions_mode = st.session_state.get(
+            question_generator_ui._PREVIOUS_QUESTIONS_MODE_KEY,
+            DEFAULT_PREVIOUS_QUESTIONS_MODE,
+        )
+        if not isinstance(previous_questions_mode, str):
+            previous_questions_mode = DEFAULT_PREVIOUS_QUESTIONS_MODE
+    except (*AI_API_ERRORS, OSError, sqlite3.Error, ValueError) as error:
+        st.session_state[_BATCH_ERROR_KEY] = (
+            f"Batch setup failed: {error}"
+        )
+        progress_display.empty()
+        return
+
+    results: list[AutomaticPopulationResult] = []
+    failures: list[tuple[str, str]] = []
+    all_level1_ids = {domain.domain_id for domain in level1_domains}
+    for index, selected_domain in enumerate(selected_domains, start=1):
+        hierarchy = selected_domain.domain_path
+        if selected_domain.domain_id not in all_level1_ids:
+            failures.append((hierarchy, "The selected hierarchy is not Level 1."))
+            continue
+        probabilities_for_domain = probabilities.get(
+            selected_domain.domain_id
+        )
+        if probabilities_for_domain is None:
+            failures.append((hierarchy, "Descent probabilities are unavailable."))
+            continue
+        current_step = ["Generating Category"]
+
+        def set_step(step: str) -> None:
+            current_step[0] = step
+            progress_message = (
+                f"Category {index}/{len(selected_domains)} "
+                f"({selected_domain.domain_name}): {step}"
+            )
+            st.session_state[_BATCH_STEP_KEY] = progress_message
+            progress_display.info(progress_message)
+
+        level1_weights = {
+            domain.domain_id: float(
+                domain.domain_id == selected_domain.domain_id
+            )
+            for domain in level1_domains
+        }
+        try:
+            result = run_automatic_population(
+                domains=domains,
+                level1_weights=level1_weights,
+                level2_probability=probabilities_for_domain[0],
+                level3_probability=probabilities_for_domain[1],
+                type_settings=type_settings,
+                question_settings=question_settings,
+                previous_questions_mode=previous_questions_mode,
+                type_prompt_history_path=_TYPE_ANSWER_PROMPT_HISTORY_PATH,
+                question_prompt_history_directory=PROJECT_DIR / ".data",
+                type_api_key=type_api_key,
+                question_api_key=question_api_key,
+                set_step=set_step,
+            )
+        except (*AI_API_ERRORS, OSError, sqlite3.Error, ValueError) as error:
+            failures.append(
+                (hierarchy, f"{current_step[0]} failed: {error}")
+            )
+        else:
+            results.append(result)
+
+    st.session_state[_BATCH_RESULTS_KEY] = tuple(results)
+    st.session_state[_BATCH_FAILURES_KEY] = tuple(failures)
+    st.session_state.pop(_BATCH_STEP_KEY, None)
+    progress_display.empty()
+
+
+def _clear_batch_population_results() -> None:
+    for key in (
+        _BATCH_RESULTS_KEY,
+        _BATCH_FAILURES_KEY,
+        _BATCH_ERROR_KEY,
+        _BATCH_STEP_KEY,
+    ):
+        st.session_state.pop(key, None)
+
+
 def _run_v2_automatic_population(
     domains: tuple[Domain, ...],
     level1_domains: tuple[Domain, ...],
@@ -1035,14 +1307,13 @@ def _run_v2_automatic_population(
     try:
         set_step("Generating Category...")
         load_dotenv(PROJECT_DIR.parent / ".env", override=True)
-        api_key = os.getenv("OPENAI_API_KEY", "").strip()
-        if not api_key:
-            raise ValueError(
-                "OPENAI_API_KEY is missing. Add it to the repository .env file."
-            )
-
-        type_settings = _automatic_type_settings()
-        question_settings = _automatic_question_settings()
+        reasoning_effort = _selected_reasoning_effort(
+            _AUTOMATIC_REASONING_EFFORT_KEY
+        )
+        type_settings = _automatic_type_settings(reasoning_effort)
+        question_settings = _automatic_question_settings(reasoning_effort)
+        type_api_key = require_api_key(type_settings.model)
+        question_api_key = require_api_key(question_settings.model)
         previous_questions_mode = st.session_state.get(
             question_generator_ui._PREVIOUS_QUESTIONS_MODE_KEY,
             DEFAULT_PREVIOUS_QUESTIONS_MODE,
@@ -1064,10 +1335,11 @@ def _run_v2_automatic_population(
             previous_questions_mode=previous_questions_mode,
             type_prompt_history_path=_TYPE_ANSWER_PROMPT_HISTORY_PATH,
             question_prompt_history_directory=PROJECT_DIR / ".data",
-            api_key=api_key,
+            type_api_key=type_api_key,
+            question_api_key=question_api_key,
             set_step=set_step,
         )
-    except (APIError, OSError, sqlite3.Error, ValueError) as error:
+    except (*AI_API_ERRORS, OSError, sqlite3.Error, ValueError) as error:
         st.session_state[_AUTOMATIC_ERROR_KEY] = (
             f"{current_step[0]} failed: {error}"
         )
@@ -1113,28 +1385,38 @@ def _automatic_level1_weights(
     raise ValueError(f"Unknown Level 1 weighting mode: {mode!r}.")
 
 
-def _automatic_type_settings() -> OpenAIChatSettings:
+def _selected_reasoning_effort(key: str) -> str:
+    value = st.session_state.get(key, "low")
+    if not isinstance(value, str) or value not in _REASONING_EFFORT_OPTIONS:
+        raise ValueError(f"Invalid model reasoning level: {value!r}.")
+    return value
+
+
+def _automatic_type_settings(
+    reasoning_effort: str,
+) -> OpenAIChatSettings:
     prefix = _TYPE_ANSWER_SETTINGS_KEY_PREFIX
+    ai = read_ai_settings(prefix)
     return OpenAIChatSettings(
-        model=st.session_state.get(f"{prefix}_model", "gpt-6-luna"),
-        max_output_tokens=int(
-            st.session_state.get(f"{prefix}_max_tokens", 1000)
-        ),
-        reasoning_effort=st.session_state.get(
-            f"{prefix}_reasoning_effort",
-            "low",
-        ),
-        verbosity=st.session_state.get(f"{prefix}_verbosity", "low"),
+        model=ai.model,
+        max_output_tokens=ai.max_output_tokens,
+        reasoning_effort=reasoning_effort,
+        verbosity=ai.verbosity,
         instructions=st.session_state.get(f"{prefix}_instructions", ""),
         context_message=st.session_state.get(
             f"{prefix}_model_context",
             st.session_state.get(_TYPE_ANSWER_DEFAULT_CONTEXT_KEY, ""),
         ),
+        thinking_enabled=ai.thinking_enabled,
+        history_turns=ai.history_turns,
     )
 
 
-def _automatic_question_settings() -> OpenAIChatSettings:
+def _automatic_question_settings(
+    reasoning_effort: str,
+) -> OpenAIChatSettings:
     prefix = question_generator_ui._SETTINGS_KEY_PREFIX
+    ai = read_ai_settings(prefix)
     model_context = st.session_state.get(
         f"{prefix}_model_context",
         st.session_state.get(question_generator_ui._DEFAULT_CONTEXT_KEY, ""),
@@ -1149,17 +1431,14 @@ def _automatic_question_settings() -> OpenAIChatSettings:
         if isinstance(value, str) and value.strip()
     )
     return OpenAIChatSettings(
-        model=st.session_state.get(f"{prefix}_model", "gpt-6-luna"),
-        max_output_tokens=int(
-            st.session_state.get(f"{prefix}_max_tokens", 1000)
-        ),
-        reasoning_effort=st.session_state.get(
-            f"{prefix}_reasoning_effort",
-            "low",
-        ),
-        verbosity=st.session_state.get(f"{prefix}_verbosity", "low"),
+        model=ai.model,
+        max_output_tokens=ai.max_output_tokens,
+        reasoning_effort=reasoning_effort,
+        verbosity=ai.verbosity,
         instructions=instructions,
         context_message="",
+        thinking_enabled=ai.thinking_enabled,
+        history_turns=ai.history_turns,
     )
 
 
@@ -1248,7 +1527,7 @@ def _render_type_answer_generator() -> None:
         else:
             st.caption(
                 f"Category: {category_context.domain_path}. "
-                "This GPT has its own context and OpenAI settings."
+                "This GPT has its own context and model settings."
             )
         (
             model,
@@ -1267,11 +1546,11 @@ def _render_type_answer_generator() -> None:
             ),
             render_chat=lambda _: None,
             default_max_output_tokens=1000,
-            context_instructions_stacked=True,
             on_model_context_change=_remember_type_answer_model_context,
             on_update_model_context=_update_type_answer_model_context_version,
         )
         _render_type_answer_context_update_status()
+        ai = read_ai_settings(_TYPE_ANSWER_SETTINGS_KEY_PREFIX)
         settings = OpenAIChatSettings(
             model=model,
             max_output_tokens=max_output_tokens,
@@ -1279,6 +1558,8 @@ def _render_type_answer_generator() -> None:
             verbosity=verbosity,
             instructions=instructions,
             context_message=context_message,
+            thinking_enabled=ai.thinking_enabled,
+            history_turns=ai.history_turns,
         )
         if st.session_state.get(f"{_TYPE_ANSWER_KEY_PREFIX}_error"):
             st.session_state[_TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY] = False

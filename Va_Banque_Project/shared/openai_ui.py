@@ -1,11 +1,132 @@
 from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
 
 import streamlit as st
 
-from shared.config import DEFAULT_MAX_OUTPUT_TOKENS, DEFAULT_MODEL, MODEL_OPTIONS
+from services.ai import is_anthropic_model
+from shared.config import (
+    ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_HISTORY_TURNS,
+    DEFAULT_MAX_OUTPUT_TOKENS,
+    DEFAULT_MODEL,
+    MODEL_OPTIONS,
+)
 
 
-_EFFORT_OPTIONS = ("low", "medium", "high")
+Effort = Literal["low", "medium", "high"]
+_EFFORT_OPTIONS: tuple[Effort, ...] = ("low", "medium", "high")
+
+
+@dataclass(frozen=True)
+class AISettings:
+    """Settings for the currently selected model.
+
+    Anthropic-only fields are neutral for OpenAI models: ``thinking_enabled`` is
+    False and ``history_turns`` is the default.
+    """
+
+    model: str
+    max_output_tokens: int
+    reasoning_effort: Effort
+    verbosity: Effort
+    thinking_enabled: bool
+    history_turns: int
+
+
+def _kept(key_prefix: str, name: str) -> str:
+    return f"{key_prefix}_kept_{name}"
+
+
+def _effort(value: object) -> Effort:
+    return value if value in _EFFORT_OPTIONS else "low"  # type: ignore[return-value]
+
+
+def read_ai_settings(key_prefix: str) -> AISettings:
+    """Read the selected model's settings, including values kept while hidden."""
+    state = st.session_state
+    model = state.get(f"{key_prefix}_model", DEFAULT_MODEL)
+    if is_anthropic_model(model):
+        return AISettings(
+            model=model,
+            max_output_tokens=int(
+                state.get(
+                    _kept(key_prefix, "anthropic_max_tokens"),
+                    ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS,
+                )
+            ),
+            reasoning_effort=_effort(
+                state.get(_kept(key_prefix, "anthropic_reasoning_effort"), "low")
+            ),
+            verbosity="low",
+            thinking_enabled=bool(state.get(_kept(key_prefix, "thinking"), False)),
+            history_turns=int(
+                state.get(_kept(key_prefix, "history_turns"), DEFAULT_HISTORY_TURNS)
+            ),
+        )
+    return AISettings(
+        model=model,
+        max_output_tokens=int(
+            state.get(_kept(key_prefix, "max_tokens"), DEFAULT_MAX_OUTPUT_TOKENS)
+        ),
+        reasoning_effort=_effort(state.get(_kept(key_prefix, "reasoning_effort"), "low")),
+        verbosity=_effort(state.get(_kept(key_prefix, "verbosity"), "low")),
+        thinking_enabled=False,
+        history_turns=DEFAULT_HISTORY_TURNS,
+    )
+
+
+def _render_kept(
+    key_prefix: str,
+    name: str,
+    render: Callable[[Any], Any],
+    default: Any,
+) -> Any:
+    """Render a widget whose value survives while another model hides it.
+
+    Streamlit drops the state of widgets that are not rendered in a run, so the
+    value is mirrored under a separate key and passed back as the widget's value.
+    """
+    kept_key = _kept(key_prefix, name)
+    value = render(st.session_state.get(kept_key, default))
+    st.session_state[kept_key] = value
+    return value
+
+
+def _render_max_tokens(key_prefix: str, name: str, default: int) -> int:
+    return _render_kept(
+        key_prefix,
+        name,
+        lambda value: st.number_input(
+            "Maximum output tokens",
+            min_value=100,
+            max_value=4000,
+            value=int(value),
+            step=100,
+            key=f"{key_prefix}_{name}",
+        ),
+        default,
+    )
+
+
+def _render_effort(
+    key_prefix: str,
+    name: str,
+    label: str,
+    help_text: str,
+) -> Effort:
+    return _render_kept(
+        key_prefix,
+        name,
+        lambda value: st.selectbox(
+            label,
+            _EFFORT_OPTIONS,
+            index=_EFFORT_OPTIONS.index(_effort(value)),
+            help=help_text,
+            key=f"{key_prefix}_{name}",
+        ),
+        "low",
+    )
 
 
 def render_openai_settings(
@@ -23,38 +144,68 @@ def render_openai_settings(
 ) -> tuple[str, int, str, str, str, str, str | None]:
     left_column, right_column = st.columns((3, 2))
     with right_column:
-        st.subheader("OpenAI settings")
+        st.subheader("AI settings")
         model = st.selectbox(
-            "OpenAI model",
+            "Model",
             MODEL_OPTIONS,
             index=MODEL_OPTIONS.index(DEFAULT_MODEL),
             key=f"{key_prefix}_model",
         )
-        max_tokens = st.number_input(
-            "Maximum output tokens",
-            min_value=100,
-            max_value=4000,
-            value=default_max_output_tokens,
-            step=100,
-            key=f"{key_prefix}_max_tokens",
-        )
-        reasoning_effort = st.selectbox(
-            "Reasoning effort",
-            _EFFORT_OPTIONS,
-            index=0,
-            help="Depth of problem solving.",
-            key=f"{key_prefix}_reasoning_effort",
-        )
-        verbosity = st.selectbox(
-            "Text verbosity",
-            _EFFORT_OPTIONS,
-            index=0,
-            help=(
-                "Concise vs detailed answers. Lower verbosity indicates a "
-                "concise response with less additional explanation."
-            ),
-            key=f"{key_prefix}_verbosity",
-        )
+        if is_anthropic_model(model):
+            max_tokens = _render_max_tokens(
+                key_prefix, "anthropic_max_tokens", ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS
+            )
+            reasoning_effort = _render_effort(
+                key_prefix,
+                "anthropic_reasoning_effort",
+                "Reasoning effort",
+                "Sent as output_config.effort. Higher effort works harder on answers.",
+            )
+            verbosity = st.session_state.get(_kept(key_prefix, "verbosity"), "low")
+            _render_kept(
+                key_prefix,
+                "thinking",
+                lambda value: st.checkbox(
+                    "Extended thinking",
+                    value=bool(value),
+                    help="Lets the model reason before answering.",
+                    key=f"{key_prefix}_thinking",
+                ),
+                False,
+            )
+            _render_kept(
+                key_prefix,
+                "history_turns",
+                lambda value: st.number_input(
+                    "History turns sent",
+                    min_value=0,
+                    max_value=50,
+                    value=int(value),
+                    step=1,
+                    help="Number of previous question and answer pairs sent with each request.",
+                    key=f"{key_prefix}_history_turns",
+                ),
+                DEFAULT_HISTORY_TURNS,
+            )
+        else:
+            max_tokens = _render_max_tokens(
+                key_prefix, "max_tokens", default_max_output_tokens
+            )
+            reasoning_effort = _render_effort(
+                key_prefix,
+                "reasoning_effort",
+                "Reasoning effort",
+                "Depth of problem solving.",
+            )
+            verbosity = _render_effort(
+                key_prefix,
+                "verbosity",
+                "Text verbosity",
+                (
+                    "Concise vs detailed answers. Lower verbosity indicates a "
+                    "concise response with less additional explanation."
+                ),
+            )
 
     with left_column:
         context_message, instructions = render_agent_context_settings(

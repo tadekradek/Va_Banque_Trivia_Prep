@@ -7,7 +7,6 @@ from xml.etree import ElementTree
 
 import streamlit as st
 from dotenv import load_dotenv
-from openai import APIError
 
 from components.image_display import (
     fit_image as _fit_image,
@@ -52,8 +51,13 @@ from features.paintings_world.upload import (
 )
 from features.study_assistant.context import MAX_MESSAGE_CHARS, build_context
 from shared.chatbot_instructions import load_chatbot_instructions
-from shared.openai_ui import render_openai_settings, render_token_usage
-from services.ai import create_response, response_statistics
+from shared.openai_ui import read_ai_settings, render_openai_settings, render_token_usage
+from services.ai import (
+    AI_API_ERRORS,
+    api_key_env_name,
+    create_response,
+    response_statistics,
+)
 from shared.config import DEFAULT_MAX_OUTPUT_TOKENS, PROJECT_DIR
 
 
@@ -671,12 +675,14 @@ def _render_chat(
         return
 
     load_dotenv(PROJECT_DIR.parent / ".env", override=True)
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    ai = read_ai_settings(f"paintings_world_{item_key}")
+    key_name = api_key_env_name(model)
+    api_key = os.getenv(key_name, "").strip()
     if not api_key:
-        st.error("OPENAI_API_KEY is missing. Add it to the repository .env file.")
+        st.error(f"{key_name} is missing. Add it to the repository .env file.")
         return
 
-    with st.spinner("Contacting OpenAI..."):
+    with st.spinner("Contacting model..."):
         try:
             response = create_response(
                 api_key=api_key,
@@ -688,14 +694,15 @@ def _render_chat(
                         if context_message.strip()
                         else []
                     ),
-                    *build_context(messages, question),
+                    *build_context(messages, question, max_turns=ai.history_turns),
                 ],
                 max_output_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
                 verbosity=verbosity,
+                thinking_enabled=ai.thinking_enabled,
             )
-        except APIError as error:
-            st.error(f"OpenAI request failed: {error}")
+        except AI_API_ERRORS as error:
+            st.error(f"Model request failed: {error}")
             return
 
     stats = response_statistics(response)
@@ -707,13 +714,13 @@ def _render_chat(
     )
     if stats["status"] != "completed":
         st.error(
-            f"OpenAI response was not completed: {stats['status']}; "
+            f"Response was not completed: {stats['status']}; "
             f"reason: {stats['incomplete_reason'] or 'unavailable'}."
         )
         return
     answer = response.output_text.strip()
     if not answer:
-        st.error("OpenAI returned no text. Try another question or token limit.")
+        st.error("The model returned no text. Try another question or token limit.")
         return
 
     messages.extend(
@@ -1487,12 +1494,14 @@ def _render_upload_gpt(widget_generation: int) -> None:
         st.session_state[title_key],
     )
     load_dotenv(PROJECT_DIR.parent / ".env", override=True)
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    ai = read_ai_settings("paintings_world_upload_gpt")
+    key_name = api_key_env_name(model)
+    api_key = os.getenv(key_name, "").strip()
     if not api_key:
-        st.error("OPENAI_API_KEY is missing. Add it to the repository .env file.")
+        st.error(f"{key_name} is missing. Add it to the repository .env file.")
         return
 
-    with st.spinner("Contacting OpenAI..."):
+    with st.spinner("Contacting model..."):
         try:
             response = create_response(
                 api_key=api_key,
@@ -1502,9 +1511,10 @@ def _render_upload_gpt(widget_generation: int) -> None:
                 max_output_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
                 verbosity=verbosity,
+                thinking_enabled=ai.thinking_enabled,
             )
-        except APIError as error:
-            st.error(f"OpenAI request failed: {error}")
+        except AI_API_ERRORS as error:
+            st.error(f"Model request failed: {error}")
             return
 
     stats = response_statistics(response)
@@ -1520,14 +1530,14 @@ def _render_upload_gpt(widget_generation: int) -> None:
             reasoning_tokens=stats["reasoning_tokens"],
         )
         st.error(
-            f"OpenAI response was not completed: {stats['status']}; "
+            f"Response was not completed: {stats['status']}; "
             f"reason: {stats['incomplete_reason'] or 'unavailable'}."
         )
         return
 
     answer = response.output_text.strip()
     if not answer:
-        st.error("OpenAI returned no text.")
+        st.error("The model returned no text.")
         return
     try:
         values = _parse_upload_gpt_response(answer)

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from html import escape
 import json
-import time
 from typing import Callable
 
 import streamlit as st
@@ -432,10 +431,48 @@ def render_controller_event_bridge(
         f"""
         <script>
         const pageWindow = window.parent;
+        const pageDocument = pageWindow.document;
         const apiUrl = new URL({api_base});
         const socketProtocol = apiUrl.protocol === "https:" ? "wss:" : "ws:";
         const socketUrl =
           socketProtocol + "//" + apiUrl.host + "/ws/controller";
+        const previousWheelHandler =
+          pageWindow.__vabanqueCtrlWheelHandler;
+        if (previousWheelHandler) {{
+          pageWindow.removeEventListener(
+            "wheel",
+            previousWheelHandler,
+            true
+          );
+          pageDocument.removeEventListener(
+            "wheel",
+            previousWheelHandler,
+            true
+          );
+        }}
+        pageWindow.__vabanqueCtrlWheelHandler = (event) => {{
+          if (!event.ctrlKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+        }};
+        pageWindow.addEventListener(
+          "wheel",
+          pageWindow.__vabanqueCtrlWheelHandler,
+          {{ capture: true, passive: false }}
+        );
+        const previousBuzzHandler = pageWindow.__vabanqueBuzzHandler;
+        if (previousBuzzHandler) {{
+          pageWindow.removeEventListener(
+            "keydown",
+            previousBuzzHandler,
+            true
+          );
+          pageDocument.removeEventListener(
+            "keydown",
+            previousBuzzHandler,
+            true
+          );
+        }}
         pageWindow.__vabanqueRenderedVersion = Math.max(
           pageWindow.__vabanqueRenderedVersion || 0,
           {rendered_version}
@@ -515,6 +552,49 @@ def render_controller_event_bridge(
         }} else {{
           configureSocket(existingSocket);
         }}
+
+        const buzzerKeyCodes = new Set([
+          "ControlLeft",
+          "Space",
+          "NumpadEnter",
+        ]);
+        if (pageWindow.__vabanqueBuzzerKeyHandler) {{
+          pageWindow.removeEventListener(
+            "keydown",
+            pageWindow.__vabanqueBuzzerKeyHandler,
+            true
+          );
+          pageDocument.removeEventListener(
+            "keydown",
+            pageWindow.__vabanqueBuzzerKeyHandler,
+            true
+          );
+        }}
+        pageWindow.__vabanqueBuzzerKeyHandler = (event) => {{
+          const isBuzzerKey = buzzerKeyCodes.has(event.code);
+          const isEnterKey =
+            event.code === "Enter" || event.key === "Enter";
+          if (!isBuzzerKey && !isEnterKey) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!isBuzzerKey || event.repeat) return;
+
+          const socket = pageWindow.__vabanqueControllerSocket;
+          if (
+            socket &&
+            socket.readyState === pageWindow.WebSocket.OPEN
+          ) {{
+            socket.send(JSON.stringify({{
+              type: "buzz",
+              key: event.code,
+            }}));
+          }}
+        }};
+        pageWindow.addEventListener(
+          "keydown",
+          pageWindow.__vabanqueBuzzerKeyHandler,
+          true
+        );
         </script>
         """,
         height=0,
@@ -564,123 +644,6 @@ def render_phase_timer(label: str, deadline: float | None) -> None:
         </script>
         """,
         height=120,
-    )
-
-
-def render_keyboard_buzzers(
-    game_state: GameState,
-    on_buzz: Callable[[int], bool],
-) -> None:
-    buzz_window_open = (
-        game_state.phase == "buzz_open"
-        and game_state.timer_deadline is not None
-        and time.time() < game_state.timer_deadline
-    )
-    eligible_player_indices = (
-        game_state.eligible_player_indices if buzz_window_open else ()
-    )
-    hidden_button_selectors = ",\n".join(
-        f".st-key-vabanque-buzzer-player-{player_index}"
-        for player_index in range(len(PLAYERS))
-    )
-    st.markdown(
-        f"""
-        <style>
-        {hidden_button_selectors} {{
-            position: fixed !important;
-            left: -10000px !important;
-            top: 0 !important;
-            width: 1px !important;
-            height: 1px !important;
-            overflow: hidden !important;
-        }}
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-    for player_index in range(len(PLAYERS)):
-        if st.button(
-            f"Buzz for player {player_index + 1}",
-            key=f"vabanque-buzzer-player-{player_index}",
-            disabled=player_index not in eligible_player_indices,
-        ):
-            if on_buzz(player_index):
-                st.rerun()
-
-    keyboard_config = json.dumps(
-        {
-            "active": buzz_window_open,
-            "eligible": eligible_player_indices,
-            "deadline": game_state.timer_deadline,
-        }
-    )
-    components.html(
-        f"""
-        <script>
-        const pageWindow = window.parent;
-        const pageDocument = pageWindow.document;
-        pageWindow.__vabanqueBuzzConfig = {keyboard_config};
-
-        if (pageWindow.__vabanqueBuzzHandler) {{
-          pageDocument.removeEventListener(
-            "keydown",
-            pageWindow.__vabanqueBuzzHandler,
-            true
-          );
-        }}
-        pageWindow.__vabanqueBuzzHandler = (event) => {{
-          const config = pageWindow.__vabanqueBuzzConfig;
-          if (
-            !config ||
-            !config.active ||
-            event.repeat ||
-            (config.deadline !== null &&
-              Date.now() >= config.deadline * 1000)
-          ) return;
-
-          let playerIndex = null;
-          if (event.code === "ControlLeft") playerIndex = 0;
-          if (event.code === "Space") playerIndex = 1;
-          if (
-            event.code === "NumpadEnter" ||
-            (event.key === "Enter" && event.location === 3)
-          ) playerIndex = 2;
-          if (
-            playerIndex === null ||
-            !config.eligible.includes(playerIndex)
-          ) return;
-
-          event.preventDefault();
-          event.stopPropagation();
-          const socket = pageWindow.__vabanqueControllerSocket;
-          if (
-            socket &&
-            socket.readyState === pageWindow.WebSocket.OPEN
-          ) {{
-            socket.send(JSON.stringify({{
-              type: "BUZZ",
-              player_index: playerIndex,
-            }}));
-            return;
-          }}
-          const button = pageDocument.querySelector(
-            ".st-key-vabanque-buzzer-player-" + playerIndex + " button"
-          );
-          if (!button) {{
-            console.error("Could not find the Vabanque buzzer button.");
-            return;
-          }}
-          if (button.disabled) return;
-          button.click();
-        }};
-        pageDocument.addEventListener(
-          "keydown",
-          pageWindow.__vabanqueBuzzHandler,
-          true
-        );
-        </script>
-        """,
-        height=0,
     )
 
 

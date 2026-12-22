@@ -254,15 +254,14 @@ def test_free_chat_page_loads_with_blank_context_and_instructions():
         for chat_input in app.chat_input
     )
     assert [selectbox.label for selectbox in app.selectbox] == [
-        "OpenAI model",
+        "Model",
         "Reasoning effort",
-        "Text verbosity",
     ]
     assert next(
         number_input
         for number_input in app.number_input
         if number_input.label == "Maximum output tokens"
-    ).value == 1000
+    ).value == 1500
     assert app.session_state["free_chat_instructions"] == ""
     assert app.session_state["free_chat_model_context"] == ""
     assert any(

@@ -46,7 +46,7 @@ from features.vabanque_engine_v2.question_log import (
     append_question_generation_log,
 )
 from shared.config import PROJECT_DIR
-from shared.openai_ui import render_openai_settings
+from shared.openai_ui import read_ai_settings, render_openai_settings
 
 
 _AGENT_COUNT = 5
@@ -171,7 +171,7 @@ def render() -> None:
         expanded=bool(st.session_state.get(_expanded_key())),
     ):
         st.caption(
-            "Five agents share the V2 system-context prefix and OpenAI "
+            "Five agents share the V2 system-context prefix and model "
             "settings. Each agent has its own prompt history and conversation."
         )
         st.caption(
@@ -196,7 +196,7 @@ def render() -> None:
             default_instructions="",
             default_context=st.session_state.get(_DEFAULT_CONTEXT_KEY, ""),
             render_chat=lambda _: None,
-            default_max_output_tokens=1000,
+            default_max_output_tokens=1500,
             context_instructions_stacked=True,
             on_model_context_change=_remember_model_context,
             on_update_model_context=_update_model_context_version,
@@ -208,6 +208,7 @@ def render() -> None:
                 if system_prefix
                 else extra_instructions.strip()
             )
+        ai = read_ai_settings(_SETTINGS_KEY_PREFIX)
         settings = OpenAIChatSettings(
             model=model,
             max_output_tokens=max_output_tokens,
@@ -215,6 +216,8 @@ def render() -> None:
             verbosity=verbosity,
             instructions=system_prefix,
             context_message="",
+            thinking_enabled=ai.thinking_enabled,
+            history_turns=ai.history_turns,
         )
 
         if not model_context.strip():

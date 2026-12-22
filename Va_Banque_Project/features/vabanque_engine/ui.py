@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from functools import partial
 from pathlib import Path
@@ -10,7 +9,6 @@ from time import perf_counter
 
 import streamlit as st
 from dotenv import load_dotenv
-from openai import APIError
 
 from features.free_chat.history import clear_prompt_history
 from features.free_chat.history import record_prompt, save_prompt_response
@@ -38,9 +36,11 @@ from features.vabanque_engine.question_flow import (
     parse_generated_question,
 )
 from features.vabanque_engine.saved_categories import (
-    SavedCategoryRecord,
     load_saved_categories,
     save_category,
+)
+from features.vabanque_engine.saved_category_inventory import (
+    render_sidebar as render_saved_category_inventory_sidebar,
 )
 from features.vabanque_engine.context_history import (
     CATEGORY_TWEAKER_MODEL_CONTEXT_HISTORY_PATH,
@@ -78,9 +78,18 @@ from features.vabanque_engine.prompts import (
     TYPE_ANSWER_GENERATION_PROMPT_TEMPLATE,
     TYPE_OF_ANSWER_PLACEHOLDER,
 )
-from services.ai import create_response, response_statistics
+from services.ai import (
+    AI_API_ERRORS,
+    create_response,
+    require_api_key,
+    response_statistics,
+)
 from shared.config import PROJECT_DIR
-from shared.openai_ui import render_openai_settings, render_token_usage
+from shared.openai_ui import (
+    read_ai_settings,
+    render_openai_settings,
+    render_token_usage,
+)
 
 
 _CATEGORY_IDS_KEY = "vabanque_engine_level1_ids"
@@ -431,7 +440,7 @@ def render() -> None:
     ):
         _initialise_question_generation_defaults()
         st.caption(
-            "OpenAI settings, model context, and chatbot instructions are "
+            "Model settings, model context, and chatbot instructions are "
             "shared by all five question-generation agents."
         )
         (
@@ -453,6 +462,7 @@ def render() -> None:
             on_update_model_context=_update_model_context_version,
         )
         _render_model_context_update_status()
+        ai = read_ai_settings(_COMMON_SETTINGS_KEY_PREFIX)
         question_generation_settings = OpenAIChatSettings(
             model=model,
             max_output_tokens=max_output_tokens,
@@ -460,6 +470,8 @@ def render() -> None:
             verbosity=verbosity,
             instructions=instructions,
             context_message=context_message,
+            thinking_enabled=ai.thinking_enabled,
+            history_turns=ai.history_turns,
         )
         _render_question_generation_engines(question_generation_settings)
 
@@ -670,35 +682,7 @@ def _render_automatic_population(
 
 
 def _render_saved_category_inventory() -> None:
-    with st.sidebar.expander("Saved Category Inventory", expanded=False):
-        try:
-            records = load_saved_categories()
-        except (OSError, sqlite3.Error, ValueError) as error:
-            st.error(f"Could not load saved category inventory: {error}")
-            return
-
-        if not records:
-            st.caption("No saved categories yet.")
-            return
-
-        for record in records:
-            if st.button(
-                f"{record.record_id}. {record.category}",
-                key=f"vabanque_saved_category_{record.record_id}",
-                use_container_width=True,
-            ):
-                _show_saved_category_record(record)
-
-
-@st.dialog("Saved category", width="large")
-def _show_saved_category_record(record: SavedCategoryRecord) -> None:
-    st.subheader(record.category)
-    st.caption(f"Record {record.record_id} · Saved at {record.saved_at}")
-    st.write(f"Level 1 hierarchy: {record.level_1_hierarchy}")
-    for question_number, question in enumerate(record.questions, start=1):
-        st.markdown(f"**Question {question_number}**")
-        st.write(f"Clue: {question.clue}")
-        st.write(f"Correct answer: {question.answer}")
+    render_saved_category_inventory_sidebar(load_saved_categories)
 
 
 def _run_automatic_population(
@@ -750,17 +734,18 @@ def _run_automatic_population(
         level_1_hierarchy = generated_category.level1.domain_name
 
         load_dotenv(PROJECT_DIR.parent / ".env", override=True)
-        api_key = os.getenv("OPENAI_API_KEY", "").strip()
-        if not api_key:
-            raise ValueError(
-                "OPENAI_API_KEY is missing. Add it to the repository .env file."
-            )
-
-        set_step("Generating Types of Questions...")
         type_settings = _automatic_chat_settings(
             _TYPE_ANSWER_SETTINGS_KEY_PREFIX,
             st.session_state.get(_TYPE_ANSWER_DEFAULT_CONTEXT_KEY, ""),
         )
+        question_settings = _automatic_chat_settings(
+            _COMMON_SETTINGS_KEY_PREFIX,
+            DEFAULT_QUESTION_GENERATION_CONTEXT,
+        )
+        type_api_key = require_api_key(type_settings.model)
+        question_api_key = require_api_key(question_settings.model)
+
+        set_step("Generating Types of Questions...")
         type_response = _run_automatic_chat_request(
             prompt=_type_answer_generation_prompt(category),
             settings=type_settings,
@@ -770,7 +755,7 @@ def _run_automatic_population(
                 / "vabanque_type_of_answers_generator_prompts.json"
             ),
             history_title="Type of Answers generator",
-            api_key=api_key,
+            api_key=type_api_key,
             warnings=warnings,
             usage_records=usage_records,
         )
@@ -785,10 +770,6 @@ def _run_automatic_population(
             for question_number in range(1, QUESTION_COUNT + 1)
         }
 
-        question_settings = _automatic_chat_settings(
-            _COMMON_SETTINGS_KEY_PREFIX,
-            DEFAULT_QUESTION_GENERATION_CONTEXT,
-        )
         question_responses: list[str] = []
         previous_questions: list[object] = []
         for question_number in range(1, QUESTION_COUNT + 1):
@@ -814,7 +795,7 @@ def _run_automatic_population(
                 settings=question_settings,
                 history_path=PROJECT_DIR / ".data" / history_filename,
                 history_title=f"Question {question_number}/5",
-                api_key=api_key,
+                api_key=question_api_key,
                 warnings=warnings,
                 usage_records=usage_records,
             )
@@ -863,7 +844,7 @@ def _run_automatic_population(
         st.session_state[_AUTOMATIC_POPULATION_WARNINGS_KEY] = tuple(warnings)
         st.session_state.pop(_AUTOMATIC_POPULATION_ERROR_KEY, None)
         st.session_state.pop(_AUTOMATIC_POPULATION_STEP_KEY, None)
-    except (APIError, OSError, sqlite3.Error, ValueError) as error:
+    except (*AI_API_ERRORS, OSError, sqlite3.Error, ValueError) as error:
         step = st.session_state.get(
             _AUTOMATIC_POPULATION_STEP_KEY,
             "Automatic Population",
@@ -907,22 +888,12 @@ def _automatic_chat_settings(
     settings_prefix: str,
     default_context: str,
 ) -> OpenAIChatSettings:
+    ai = read_ai_settings(settings_prefix)
     return OpenAIChatSettings(
-        model=st.session_state.get(
-            f"{settings_prefix}_model",
-            "gpt-6-luna",
-        ),
-        max_output_tokens=int(
-            st.session_state.get(f"{settings_prefix}_max_tokens", 1000)
-        ),
-        reasoning_effort=st.session_state.get(
-            f"{settings_prefix}_reasoning_effort",
-            "low",
-        ),
-        verbosity=st.session_state.get(
-            f"{settings_prefix}_verbosity",
-            "low",
-        ),
+        model=ai.model,
+        max_output_tokens=ai.max_output_tokens,
+        reasoning_effort=ai.reasoning_effort,
+        verbosity=ai.verbosity,
         instructions=st.session_state.get(
             f"{settings_prefix}_instructions",
             "",
@@ -931,6 +902,8 @@ def _automatic_chat_settings(
             f"{settings_prefix}_model_context",
             default_context,
         ),
+        thinking_enabled=ai.thinking_enabled,
+        history_turns=ai.history_turns,
     )
 
 
@@ -960,6 +933,7 @@ def _run_automatic_chat_request(
         max_output_tokens=settings.max_output_tokens,
         reasoning_effort=settings.reasoning_effort,
         verbosity=settings.verbosity,
+        thinking_enabled=settings.thinking_enabled,
     )
     usage = {
         **response_statistics(response),
@@ -969,13 +943,13 @@ def _run_automatic_chat_request(
     st.session_state[_AUTOMATIC_POPULATION_TOKEN_USAGE_KEY] = usage_records
     if usage["status"] != "completed":
         raise ValueError(
-            f"OpenAI response status: {usage['status']}; "
+            f"Model response status: {usage['status']}; "
             f"reason: {usage['incomplete_reason'] or 'unavailable'}."
         )
 
     answer = response.output_text.strip()
     if not answer:
-        raise ValueError("OpenAI returned an empty response.")
+        raise ValueError("Model returned an empty response.")
 
     try:
         save_prompt_response(prompt_record.prompt_id, answer, history_path)
@@ -2011,6 +1985,7 @@ def _render_category_tweaker() -> None:
             ),
         )
         _render_category_tweaker_model_context_update_status()
+        ai = read_ai_settings(_CATEGORY_TWEAKER_SETTINGS_KEY_PREFIX)
         settings = OpenAIChatSettings(
             model=model,
             max_output_tokens=max_output_tokens,
@@ -2018,6 +1993,8 @@ def _render_category_tweaker() -> None:
             verbosity=verbosity,
             instructions=instructions,
             context_message=context_message,
+            thinking_enabled=ai.thinking_enabled,
+            history_turns=ai.history_turns,
         )
         render_free_chat(
             title="Category Tweaker",
@@ -2242,7 +2219,7 @@ def _render_type_answer_generator() -> None:
         else:
             st.caption(
                 f"Category: {category_context[0]}. "
-                "This GPT has its own context, instructions, and OpenAI settings."
+                "This GPT has its own context, instructions, and model settings."
             )
         (
             model,
@@ -2265,6 +2242,7 @@ def _render_type_answer_generator() -> None:
             on_update_model_context=_update_type_answer_model_context_version,
         )
         _render_type_answer_model_context_update_status()
+        ai = read_ai_settings(_TYPE_ANSWER_SETTINGS_KEY_PREFIX)
         settings = OpenAIChatSettings(
             model=model,
             max_output_tokens=max_output_tokens,
@@ -2272,6 +2250,8 @@ def _render_type_answer_generator() -> None:
             verbosity=verbosity,
             instructions=instructions,
             context_message=context_message,
+            thinking_enabled=ai.thinking_enabled,
+            history_turns=ai.history_turns,
         )
         render_free_chat(
             title="Type of Answers Generator GPT",

@@ -113,7 +113,10 @@ body.animation-display .welcome-screen {
 body.animation-display .welcome-screen h1 {
   color: #ffe8de;
   font-family: "Arial Black", Arial, Helvetica, sans-serif;
-  font-size: clamp(4.5rem, 16.5vw, 15rem);
+  font-size: var(
+    --animation-opening-title-font-size,
+    clamp(4.5rem, 16.5vw, 15rem)
+  );
   font-weight: 900;
   letter-spacing: -0.055em;
   text-shadow:
@@ -193,7 +196,10 @@ body.animation-display #board-intro-next {
 body.animation-display .board-intro-title {
   color: #ffe8de;
   font-family: "Arial Black", Arial, Helvetica, sans-serif;
-  font-size: clamp(4.5rem, 16.5vw, 15rem);
+  font-size: var(
+    --animation-sliding-title-font-size,
+    clamp(1.125rem, 4.125vw, 3.75rem)
+  );
   font-weight: 900;
   letter-spacing: -0.055em;
   text-shadow:
@@ -206,7 +212,10 @@ body.animation-display .board-intro-title {
 body.animation-display .board-intro-category {
   color: #fff1e9;
   font-family: "Arial Black", Arial, Helvetica, sans-serif;
-  font-size: clamp(6rem, 18vw, 16rem);
+  font-size: var(
+    --animation-sliding-category-font-size,
+    clamp(1rem, 3vw, 2rem)
+  );
   font-weight: 900;
   line-height: 1.1;
   opacity: 0;
@@ -271,7 +280,10 @@ body.animation-display .board-cell {
 body.animation-display .board-category {
   color: #fff1e8;
   font-family: "Arial Black", Arial, Helvetica, sans-serif;
-  font-size: clamp(1rem, 1.8vw, 2rem);
+  font-size: var(
+    --animation-board-categories-font-size,
+    clamp(1rem, 1.8vw, 2rem)
+  );
   text-shadow: 2px 3px 0 #000000, 0 0 4px #00000080;
 }
 
@@ -284,7 +296,10 @@ body.animation-display .board-category {
 body.animation-display .board-question {
   color: #ffd12d;
   font-family: "Arial Black", Arial, Helvetica, sans-serif;
-  font-size: clamp(2.2rem, 5vw, 5rem);
+  font-size: var(
+    --animation-board-values-font-size,
+    clamp(2.2rem, 5vw, 5rem)
+  );
   text-shadow:
     2px 3px 0 #000000,
     0 0 5px #00000080;
@@ -314,7 +329,7 @@ body.animation-display .board-question {
 
 .selected-category {
   color: #ffd21a;
-  font-size: clamp(1.5rem, 3vw, 3.5rem);
+  font-size: clamp(1rem, 3vw, 2rem);
   font-weight: 800;
   text-transform: uppercase;
 }
@@ -331,6 +346,10 @@ body.animation-display .board-question {
   font-weight: 800;
   line-height: 1.15;
   overflow-wrap: anywhere;
+}
+
+.question-copy {
+  font-size: clamp(1rem, 3vw, 2rem);
 }
 
 .answer-copy {
@@ -390,7 +409,10 @@ body.animation-display .question-copy {
   max-width: 90vw;
   color: #ffe8de;
   font-family: "Arial Black", Arial, Helvetica, sans-serif;
-  font-size: clamp(4.5rem, 16.5vw, 15rem);
+  font-size: var(
+    --animation-selected-question-font-size,
+    clamp(1rem, 3vw, 2rem)
+  );
   font-weight: 900;
   letter-spacing: -0.055em;
   line-height: 1.15;
@@ -426,12 +448,45 @@ body.animation-display .question-feedback {
   position: relative;
   min-width: 0;
   display: grid;
-  grid-template-rows: 1fr 10px 1fr;
+  grid-template-rows: auto 1fr 10px 1fr;
   border: 10px solid #e8dfc7;
   border-radius: 14px;
   background: #123bba;
   text-align: center;
   box-shadow: 0 0 0 5px #17191f;
+  transition: background-color 140ms ease-out;
+}
+
+.team-card.buzz-flash {
+  background: #ffffff;
+}
+
+.answer-timer {
+  min-height: clamp(1.5rem, 3.5vh, 3rem);
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 0.2rem;
+  padding: 0.45rem 0.5rem 0;
+}
+
+.answer-timer-box {
+  min-width: 0;
+  border: 2px solid #090909;
+  background: #090909;
+}
+
+.answer-timer-box.is-lit {
+  background: #f21b1b;
+}
+
+.team-score,
+.team-name {
+  transition: color 140ms ease-out;
+}
+
+.team-card.buzz-flash .team-score,
+.team-card.buzz-flash .team-name {
+  color: #123bba;
 }
 
 .team-score,

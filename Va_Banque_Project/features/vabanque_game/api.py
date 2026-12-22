@@ -237,9 +237,8 @@ async def display_websocket(websocket: WebSocket, display: str) -> None:
                 return
             if (
                 not isinstance(message, dict)
-                or message.get("type") != "BUZZ"
-                or isinstance(message.get("player_index"), bool)
-                or not isinstance(message.get("player_index"), int)
+                or message.get("type") != "buzz"
+                or not isinstance(message.get("key"), str)
             ):
                 await websocket.close(
                     code=1008,
@@ -250,7 +249,7 @@ async def display_websocket(websocket: WebSocket, display: str) -> None:
                 await game_service.execute(
                     uuid4().hex,
                     "SUBMIT_BUZZ",
-                    {"player_index": message["player_index"]},
+                    {"key": message["key"]},
                 )
             except InvalidGameCommand as error:
                 await websocket.send_json(

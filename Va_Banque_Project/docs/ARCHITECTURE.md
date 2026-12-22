@@ -163,8 +163,13 @@
   opening an image temporarily replaces the element dialog, which reopens on
   the Minerals tab when the image closes. Bounded image loading and rendering
   are shared through `components/image_display.py`.
-- Flexible GPT uses the shared OpenAI settings and Responses API with initially
-  blank context and instructions. Its current conversation is session-scoped;
+- Flexible GPT uses the shared AI settings with initially blank context and
+  instructions. `services/ai.py` dispatches by model: OpenAI models use the
+  Responses API (`OPENAI_API_KEY`); `claude-haiku-5-5`, the default, uses the
+  Anthropic Messages API (`ANTHROPIC_API_KEY`), mapping instructions to
+  `system`, history turns to `messages`, and reasoning level to `thinking` and
+  `output_config.effort`. `shared/openai_ui.py` shows Haiku or GPT controls
+  for the selected model and keeps hidden values for the other provider. Its current conversation is session-scoped;
   each submitted prompt and completed response is persisted for browsing and
   deletion in `.data/free_chat_prompts.json`.
 - Music Trivia queries its imported SQLite database and keeps answer matching
@@ -187,19 +192,36 @@
   served by FastAPI; each uses a WebSocket for initial state synchronization
   and event-driven updates with reconnection and stale-event protection. Their
   WebSocket state projection omits saved answers; answers remain in the
-  authenticated host controller only. The scoreboard and animation displays
-  are read-only. The question page accepts only mapped buzzer-key input during
-  an open buzz window; the backend validates eligibility and applies that
-  restricted transition. The controller also listens for backend events so
-  server-owned timer and buzzer transitions update its controls without
-  Streamlit polling. `state.py` defines the centralized state model and
+  authenticated host controller only. Within the app's browser pages, Enter
+  activation and Ctrl+wheel zoom are suppressed. The host controller and
+  question page capture `ControlLeft`, `Space`, and `NumpadEnter`, prevent
+  their browser defaults, and forward key codes without deciding whether a
+  press counts.
+  `state.py` configures the key-to-player mapping and persists the
+  `CLOSED`/`OPEN`/`LOCKED` buzzer state. The backend validates eligibility,
+  applies first-received-wins transitions, and owns the question-plus-sound
+  deadline. Versioned events update the host, question/animation board, and
+  scoreboard with the current buzzer state and answering player. The controller
+  also listens for backend events so server-owned timer and buzzer transitions
+  update its controls without Streamlit polling. `state.py` defines the
+  centralized state model and
   round-qualified question IDs; `commands.py` contains validated state
-  transitions. The Animation Display uses selected category names on its board
-  and intro, then mirrors only the host-selected clue, expanding it from its
-  board cell without changing game state. Existing three player slots are
-  presented as teams and existing buzzer timing is preserved. A new launcher
-  run resets game state, while a temporary backend restart recovers it from
-  SQLite.
+  transitions. Score changes are persisted with a current-game-only history;
+  the host can revert the latest score delta, and question awards use the
+  selected clue's value. Award and deduct controls are available for every
+  player throughout an active game. Scoreboard columns remain in configured
+  player order; only the answering player's column runs the
+  server-timestamp-driven countdown, and the scoreboard omits buzzer status
+  text. Host font-size settings are persisted in game state and applied only
+  by the Animation Display. That display uses selected category names on its
+  board and intro, then mirrors only the host-selected clue, expanding it from
+  its board cell without changing game state. Existing three player slots are
+  presented as teams and existing buzzer timing is preserved. Before relying
+  on the buzzer in a live game,
+  manually press all three keys together, including the Ctrl+Space and
+  Ctrl+Enter combinations, and verify default actions are suppressed and only
+  the server's first eligible press wins. A new launcher run resets game
+  state, while a temporary backend restart recovers it from SQLite.
 - `features/practice/` and `features/study_assistant/` contain the earlier
   implementations, retained for possible reuse but not reachable from navigation.
   The assistant's `context.py` selects messages independently of the API call.

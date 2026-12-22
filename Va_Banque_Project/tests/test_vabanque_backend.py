@@ -23,6 +23,8 @@ from features.vabanque_game.commands import (
 from features.vabanque_game.game_service import GameService
 from features.vabanque_game.repository import SQLiteGameRepository
 from features.vabanque_game.state import (
+    BUZZ_SECONDS,
+    SOUND_DURATION_SECONDS,
     game_state_from_dict,
     game_state_to_dict,
     initial_game_state,
@@ -120,6 +122,124 @@ def test_repository_persists_changes_and_deduplicates_commands(tmp_path):
     assert persisted.quiz_categories == started.state.quiz_categories
 
 
+def test_question_scoring_tracks_and_reverts_every_score_change():
+    state, _ = transition_game_state(
+        initial_game_state(),
+        "START_GAME",
+        _start_game_payload(("Radek", "Tomek", "Third")),
+    )
+    state, _ = transition_game_state(
+        state,
+        "SELECT_QUESTION",
+        {"question_id": "round_1_category_1_question_4"},
+    )
+    state, _ = transition_game_state(
+        state,
+        "OPEN_BUZZERS",
+        {},
+        now=1000,
+    )
+    state, _ = transition_game_state(
+        state,
+        "SUBMIT_BUZZ",
+        {"key": "ControlLeft"},
+        now=1001,
+    )
+    assert state.timer_started_at == 1001
+    assert game_state_to_dict(state)["timer_started_at"] == 1001
+
+    scored, event_type = transition_game_state(
+        state,
+        "SET_QUESTION_SCORE",
+        {"team_index": 1, "result": "award"},
+    )
+    assert event_type == "SCORE_UPDATED"
+    assert scored.scores == (0, 400, 0)
+    assert scored.score_history[-1].question_id == (
+        "round_1_category_1_question_4"
+    )
+    assert scored.score_history[-1].source == "question"
+    assert game_state_from_dict(game_state_to_dict(scored)) == scored
+    rescored, _ = transition_game_state(
+        scored,
+        "SET_QUESTION_SCORE",
+        {"team_index": 1, "result": "deduct"},
+    )
+    assert rescored.scores == (0, 0, 0)
+    assert len(rescored.score_history) == 2
+
+    manually_edited, _ = transition_game_state(
+        rescored,
+        "EDIT_TEAM_SCORE",
+        {"team_index": 2, "delta": -100},
+    )
+    assert manually_edited.scores == (0, 0, -100)
+    assert len(manually_edited.score_history) == 3
+    manual_revert, _ = transition_game_state(
+        manually_edited,
+        "REVERT_SCORE",
+        {},
+    )
+    assert manual_revert.scores == (0, 0, 0)
+    assert len(manual_revert.score_history) == 2
+    question_revert, _ = transition_game_state(
+        manual_revert,
+        "REVERT_SCORE",
+        {},
+    )
+    assert question_revert.scores == (0, 400, 0)
+    assert len(question_revert.score_history) == 1
+    question_revert, _ = transition_game_state(
+        question_revert,
+        "REVERT_SCORE",
+        {},
+    )
+    assert question_revert.scores == (0, 0, 0)
+    assert question_revert.score_history == ()
+
+    reset, _ = transition_game_state(
+        manually_edited,
+        "RESET_GAME",
+        {},
+    )
+    assert reset.scores == (0, 0, 0)
+    assert reset.score_history == ()
+
+
+def test_animation_font_settings_are_validated_and_persisted():
+    started, _ = transition_game_state(
+        initial_game_state(),
+        "START_GAME",
+        _start_game_payload(),
+    )
+    updated, event_type = transition_game_state(
+        started,
+        "SET_ANIMATION_FONT_SETTING",
+        {"setting": "opening_title", "value": 150},
+    )
+    assert event_type == "ANIMATION_FONT_SETTING_CHANGED"
+    assert updated.animation_font_settings.opening_title == 150
+    assert game_state_from_dict(game_state_to_dict(updated)) == updated
+
+    with pytest.raises(InvalidGameCommand, match="between 50% and 200%"):
+        transition_game_state(
+            updated,
+            "SET_ANIMATION_FONT_SETTING",
+            {"setting": "opening_title", "value": 205},
+        )
+    with pytest.raises(InvalidGameCommand, match="Unknown animation font"):
+        transition_game_state(
+            updated,
+            "SET_ANIMATION_FONT_SETTING",
+            {"setting": "unknown", "value": 100},
+        )
+
+    legacy_payload = game_state_to_dict(initial_game_state())
+    legacy_payload.pop("animation_font_settings")
+    legacy_state = game_state_from_dict(legacy_payload)
+    assert legacy_state.animation_font_settings.opening_title == 100
+
+
 def test_new_games_receive_distinct_ids_and_persist_them():
     first, first_event = transition_game_state(
         initial_game_state(),
@@ -144,6 +264,7 @@ def test_new_games_receive_distinct_ids_and_persist_them():
     legacy_payload.pop("game_id")
     legacy_payload.pop("quiz_categories")
     legacy_payload.pop("used_category_record_ids")
+    legacy_payload.pop("buzzer_state")
     assert game_state_from_dict(legacy_payload).game_id is None
 
 
@@ -248,6 +369,7 @@ def test_repository_migrates_existing_sqlite_game_state(tmp_path):
     migrated = SQLiteGameRepository(database_path).initialize()
 
     assert migrated.status == "active"
+    assert migrated.buzzer_state == "CLOSED"
     assert migrated.player_names == ("North", "South", "West")
     assert migrated.scores == (100, 200, 300)
     assert migrated.used_question_ids == ("round_1_category_1_question_1",)
@@ -335,7 +457,8 @@ def test_next_round_requires_six_categories_not_used_before():
 
 def test_buzzer_rules_allow_only_one_player_and_close_correct_answers(tmp_path):
     repository = SQLiteGameRepository(tmp_path / "buzzer-game.sqlite3")
-    repository.initialize()
+    initial = repository.initialize()
+    assert initial.buzzer_state == "CLOSED"
     repository.apply_command(
         "start",
         "START_GAME",
@@ -353,30 +476,36 @@ def test_buzzer_rules_allow_only_one_player_and_close_correct_answers(tmp_path):
         now=1000,
     )
     assert opened.state.phase == "buzz_open"
+    assert opened.state.buzzer_state == "OPEN"
+    assert opened.state.eligible_player_indices == (0, 1, 2)
 
     first_buzz = repository.apply_command(
         "first-buzz",
         "SUBMIT_BUZZ",
-        {"player_index": 0},
+        {"key": "ControlLeft"},
         now=1001,
     )
     assert first_buzz.state.phase == "answering"
-    assert first_buzz.state.eligible_player_indices == (1, 2)
+    assert first_buzz.state.buzzer_state == "LOCKED"
+    assert first_buzz.state.buzzed_player_index == 0
+    assert first_buzz.state.eligible_player_indices == (0, 1, 2)
 
-    with pytest.raises(InvalidGameCommand):
-        repository.apply_command(
-            "second-buzz-too-early",
-            "SUBMIT_BUZZ",
-            {"player_index": 1},
-            now=1002,
-        )
+    ignored_buzz = repository.apply_command(
+        "second-buzz-too-early",
+        "SUBMIT_BUZZ",
+        {"key": "Space"},
+        now=1002,
+    )
+    assert ignored_buzz.event is None
+    assert ignored_buzz.state.buzzed_player_index == 0
 
-    repository.apply_command(
+    correct = repository.apply_command(
         "correct",
         "MARK_ANSWER_CORRECT",
         {},
         now=1003,
     )
+    assert correct.state.buzzer_state == "CLOSED"
     closed = repository.apply_command(
         "close",
         "CLOSE_QUESTION",
@@ -386,6 +515,103 @@ def test_buzzer_rules_allow_only_one_player_and_close_correct_answers(tmp_path):
     assert closed.state.phase == "ready"
     assert closed.state.question_history[-1].result == "correct"
     assert "round_1_category_1_question_1" in closed.state.used_question_ids
+
+
+def test_incorrect_answer_reopens_buzzer_for_remaining_players(tmp_path):
+    repository = SQLiteGameRepository(tmp_path / "buzzer-chances.sqlite3")
+    repository.initialize()
+    repository.apply_command(
+        "start",
+        "START_GAME",
+        _start_game_payload(),
+    )
+    repository.apply_command(
+        "select",
+        "SELECT_QUESTION",
+        {"question_id": "round_1_category_1_question_1"},
+    )
+
+    ignored_while_closed = repository.apply_command(
+        "buzz-while-closed",
+        "SUBMIT_BUZZ",
+        {"key": "Space"},
+        now=999,
+    )
+    assert ignored_while_closed.event is None
+
+    opened = repository.apply_command(
+        "open-buzzers",
+        "OPEN_BUZZERS",
+        {},
+        now=1000,
+    )
+    assert opened.state.buzzer_state == "OPEN"
+    assert opened.state.timer_deadline == (
+        1000 + BUZZ_SECONDS + SOUND_DURATION_SECONDS
+    )
+
+    first_buzz = repository.apply_command(
+        "buzz-player-one",
+        "SUBMIT_BUZZ",
+        {"key": "ControlLeft"},
+        now=1001,
+    )
+    assert first_buzz.state.buzzer_state == "LOCKED"
+    chance = repository.apply_command(
+        "chance-player-two",
+        "CHANCE_REMAINING",
+        {},
+        now=1002,
+    )
+    assert chance.state.buzzer_state == "OPEN"
+    assert chance.state.eligible_player_indices == (1, 2)
+    assert chance.state.timer_deadline == (
+        1002 + BUZZ_SECONDS + SOUND_DURATION_SECONDS
+    )
+
+    ignored_ineligible = repository.apply_command(
+        "buzz-player-one-again",
+        "SUBMIT_BUZZ",
+        {"key": "ControlLeft"},
+        now=1003,
+    )
+    assert ignored_ineligible.event is None
+    assert ignored_ineligible.state.buzzer_state == "OPEN"
+
+    second_buzz = repository.apply_command(
+        "buzz-player-two",
+        "SUBMIT_BUZZ",
+        {"key": "Space"},
+        now=1004,
+    )
+    assert second_buzz.state.buzzer_state == "LOCKED"
+    assert second_buzz.state.buzzed_player_index == 1
+    next_chance = repository.apply_command(
+        "chance-player-three",
+        "CHANCE_REMAINING",
+        {},
+        now=1005,
+    )
+    assert next_chance.state.buzzer_state == "OPEN"
+    assert next_chance.state.eligible_player_indices == (2,)
+
+    third_buzz = repository.apply_command(
+        "buzz-player-three",
+        "SUBMIT_BUZZ",
+        {"key": "NumpadEnter"},
+        now=1006,
+    )
+    exhausted = repository.apply_command(
+        "no-players-left",
+        "CHANCE_REMAINING",
+        {},
+        now=1007,
+    )
+    assert third_buzz.state.buzzer_state == "LOCKED"
+    assert exhausted.event is not None
+    assert exhausted.event.event_type == "CHANCE_EXHAUSTED"
+    assert exhausted.state.buzzer_state == "CLOSED"
+    assert exhausted.state.eligible_player_indices == ()
 
 
 def test_backend_timer_expires_and_publishes_without_streamlit_polling(tmp_path):
@@ -423,6 +649,7 @@ def test_backend_timer_expires_and_publishes_without_streamlit_polling(tmp_path)
     asyncio.run(expire())
 
     assert repository.load_state().phase == "awaiting_host"
+    assert repository.load_state().buzzer_state == "CLOSED"
     assert events[-1]["type"] == "BUZZ_WINDOW_CLOSED"
     assert repository.load_state().last_answer_result == "no_answer"
     assert repository.load_state().feedback == "No player clicked for question."
@@ -466,12 +693,13 @@ def test_controller_websocket_accepts_buzz_and_broadcasts_state(
                 assert controller_socket.receive_json()["type"] == expected_event
 
             controller_socket.send_json(
-                {"type": "BUZZ", "player_index": 1}
+                {"type": "buzz", "key": "Space"}
             )
             buzz_event = controller_socket.receive_json()
 
             assert buzz_event["type"] == "PLAYER_BUZZED"
             assert buzz_event["payload"]["state"]["buzzed_player_index"] == 1
+            assert buzz_event["payload"]["state"]["buzzer_state"] == "LOCKED"
 
 
 def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
@@ -502,11 +730,12 @@ def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
                     'id="question-board" class="question-board hidden"'
                     in question_page.text
                 )
-                assert "display.js?v=21" in question_page.text
+                assert "display.js?v=26" in question_page.text
                 assert 'id="answer-text"' not in question_page.text
                 assert 'id="board-intro"' not in question_page.text
                 assert question_page.headers["cache-control"] == "no-store"
                 assert "team-scores" in scoreboard_page.text
+                assert 'id="buzzer-status"' not in scoreboard_page.text
                 assert "new WebSocket" in display_script.text
                 assert 'id="fullscreen-toggle"' in question_page.text
                 assert 'id="fullscreen-toggle"' in scoreboard_page.text
@@ -600,12 +829,18 @@ def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
                 assert score_socket.receive_json()["type"] == "BUZZERS_OPENED"
 
                 question_socket.send_json(
-                    {"type": "BUZZ", "player_index": 0}
+                    {"type": "buzz", "key": "ControlLeft"}
                 )
                 buzz_event = question_socket.receive_json()
                 assert buzz_event["type"] == "PLAYER_BUZZED"
                 assert buzz_event["payload"]["state"]["buzzed_player_index"] == 0
-                assert score_socket.receive_json()["type"] == "PLAYER_BUZZED"
+                assert buzz_event["payload"]["state"]["buzzer_state"] == "LOCKED"
+                scoreboard_buzz = score_socket.receive_json()
+                assert scoreboard_buzz["type"] == "PLAYER_BUZZED"
+                assert (
+                    scoreboard_buzz["payload"]["state"]["buzzer_state"]
+                    == "LOCKED"
+                )
                 score_command_id = str(uuid4())
                 updated_score = client.post(
                     "/api/commands",
@@ -667,8 +902,9 @@ def test_animation_display_route_and_websocket_commands(monkeypatch, tmp_path):
         assert 'id="selected-category"' not in animation_page.text
         assert 'id="selected-label"' not in animation_page.text
         assert 'id="answer-text"' not in animation_page.text
-        assert "display.css?v=20" in animation_page.text
-        assert "display.js?v=21" in animation_page.text
+        assert "display.css?v=27" in animation_page.text
+        assert "display.js?v=26" in animation_page.text
+        assert 'id="question-feedback"' in animation_page.text
 
         with client.websocket_connect("/ws/animation") as animation_socket:
             assert animation_socket.receive_json()["type"] == "STATE_SYNC"
@@ -752,7 +988,6 @@ def test_game_setup_requires_six_inventory_categories_before_starting(
     monkeypatch.setattr(ui.api_client, "load_game_state", lambda: state_box[0])
     monkeypatch.setattr(ui.api_client, "send_command", fake_send_command)
     monkeypatch.setattr(components, "render_sound_player", lambda *_args: None)
-    monkeypatch.setattr(components, "render_keyboard_buzzers", lambda *_args: None)
     monkeypatch.setattr(
         components,
         "render_controller_event_bridge",
@@ -830,7 +1065,16 @@ def test_game_setup_requires_six_inventory_categories_before_starting(
 def test_controller_board_sends_unique_question_id_and_highlights_tile(
     monkeypatch,
 ):
-    initial_state = replace(initial_game_state(), status="active")
+    initial_state = initial_game_state()
+    initial_state = replace(
+        initial_state,
+        status="active",
+        teams=(
+            replace(initial_state.teams[0], name="Radek"),
+            initial_state.teams[1],
+            initial_state.teams[2],
+        ),
+    )
     state_box = [initial_state]
     sent_commands: list[tuple[str, dict[str, object]]] = []
 
@@ -879,9 +1123,34 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
         "Information",
     }.issubset(panel_text_areas)
     assert panel_text_areas["Question to be read"].value == (
-        "Question Category 1 100"
+        ""
     )
-    assert panel_text_areas["Answer"].value == "Answer Category 1 100"
+    assert panel_text_areas["Answer"].value == ""
+    font_sliders = {
+        slider.key: slider for slider in app.slider if slider.key
+    }
+    assert len(font_sliders) == 6
+    assert all(slider.value == 100 for slider in font_sliders.values())
+    font_sliders["vabanque-animation-font-opening_title"].set_value(
+        125
+    ).run()
+    assert state_box[0].animation_font_settings.opening_title == 125
+    initial_score_buttons = [
+        button
+        for button in app.button
+        if button.key
+        and (
+            button.key.startswith("vabanque-award-")
+            or button.key.startswith("vabanque-deduct-")
+        )
+    ]
+    assert len(initial_score_buttons) == 6
+    assert all(not button.disabled for button in initial_score_buttons)
+    assert next(
+        number_input
+        for number_input in app.number_input
+        if number_input.key == "vabanque-score-adjustment"
+    ).value == 100
     panel_buttons = {
         button.key: button
         for button in app.button
@@ -894,13 +1163,6 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
     }
     assert len(panel_buttons) == 4
     assert all(button.disabled for button in panel_buttons.values())
-
-    scale_slider = next(
-        slider
-        for slider in app.slider
-        if slider.key == "vabanque-controller-scale-slider"
-    )
-    scale_slider.set_value(85).run()
 
     question_buttons = [
         button
@@ -930,6 +1192,37 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
         "Question Category 2 400"
     )
     assert panel_text_areas["Answer"].value == "Answer Category 2 400"
+    points_input = next(
+        number_input
+        for number_input in app.number_input
+        if number_input.key == "vabanque-score-adjustment"
+    )
+    assert points_input.value == 400
+    assert points_input.disabled
+    score_buttons = [
+        button
+        for button in app.button
+        if button.key
+        and (
+            button.key.startswith("vabanque-award-")
+            or button.key.startswith("vabanque-deduct-")
+        )
+    ]
+    assert len(score_buttons) == 6
+    assert all(not button.disabled for button in score_buttons)
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque-award-1"
+    ).click().run()
+    assert state_box[0].scores == (0, 400, 0)
+    assert state_box[0].score_history[-1].team_index == 1
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque-revert-score"
+    ).click().run()
+    assert state_box[0].scores == (0, 0, 0)
 
     next(
         button
@@ -942,18 +1235,66 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
     }
     assert panel_text_areas["Information"].value == "Buzzer Open"
 
-    next(
-        button
-        for button in app.button
-        if button.key == "vabanque-buzzer-player-0"
-    ).click().run()
+    fake_send_command("SUBMIT_BUZZ", {"key": "ControlLeft"})
+    app.run()
     assert state_box[0].phase == "answering"
+    assert state_box[0].buzzer_state == "LOCKED"
     panel_text_areas = {
         text_area.label: text_area for text_area in app.text_area
     }
     assert panel_text_areas["Information"].value == (
-        "Player 1 Takes the question"
+        "Radek Takes the question — Buzzer Locked"
     )
+    award_button = next(
+        button
+        for button in app.button
+        if button.key == "vabanque-award-0"
+    )
+    other_award_button = next(
+        button
+        for button in app.button
+        if button.key == "vabanque-award-1"
+    )
+    assert not award_button.disabled
+    assert not other_award_button.disabled
+    award_button.click().run()
+    assert state_box[0].scores == (400, 0, 0)
+    assert state_box[0].score_history[-1].delta == 400
+    next(
+        button for button in app.button if button.key == "vabanque-revert-score"
+    ).click().run()
+    assert state_box[0].scores == (0, 0, 0)
+    assert state_box[0].score_history == ()
+
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque-score-edit-1"
+    ).click().run()
+    plus_button = next(
+        button
+        for button in app.button
+        if button.key == "vabanque-score-plus-1"
+    )
+    plus_button.click().run()
+    assert state_box[0].scores == (0, 100, 0)
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque-score-history"
+    ).click().run()
+    assert any(
+        "Question ID" in markdown.value for markdown in app.markdown
+    )
+    assert any(
+        "round_1_category_2_question_4" in markdown.value
+        for markdown in app.markdown
+    )
+    next(
+        button for button in app.button if button.key == "vabanque-revert-score"
+    ).click().run()
+    assert state_box[0].scores == (0, 0, 0)
+    assert state_box[0].score_history == ()
     panel_buttons = {
         button.key: button
         for button in app.button
@@ -966,12 +1307,6 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
     }
     assert panel_buttons["vabanque-open-buzzers"].disabled
     assert not panel_buttons["vabanque-answer-correct"].disabled
-    scale_slider = next(
-        slider
-        for slider in app.slider
-        if slider.key == "vabanque-controller-scale-slider"
-    )
-    assert scale_slider.value == 85
     assert any(
         f".st-key-vabanque-question-{target_id} button" in markdown.value
         for markdown in app.markdown
@@ -983,18 +1318,7 @@ def test_controller_board_sends_unique_question_id_and_highlights_tile(
         if button.key == "vabanque-reset-game"
     )
     reset_button.click().run()
-    scale_slider = next(
-        slider
-        for slider in app.slider
-        if slider.key == "vabanque-controller-scale-slider"
-    )
-    assert scale_slider.value == 85
 
     assert app.multiselect[0].label == "Select exactly 6 categories"
     assert not any(button.label == "Start Quiz" for button in app.button)
-    scale_slider = next(
-        slider
-        for slider in app.slider
-        if slider.key == "vabanque-controller-scale-slider"
-    )
-    assert scale_slider.value == 85
+    assert not app.slider

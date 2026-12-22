@@ -15,6 +15,49 @@
   const INTRO_COVER_DURATION_MS = 1400;
   const CATEGORY_FADE_DURATION_MS = 1650;
   const CATEGORY_DISPLAY_DURATION_MS = 3000;
+  const BUZZER_KEY_CODES = new Set([
+    "ControlLeft",
+    "Space",
+    "NumpadEnter",
+  ]);
+  const ANIMATION_FONT_SIZE_PRESETS = Object.freeze({
+    opening_title: {
+      cssVariable: "--animation-opening-title-font-size",
+      minimumRem: 4.5,
+      preferredVw: 16.5,
+      maximumRem: 15,
+    },
+    sliding_title: {
+      cssVariable: "--animation-sliding-title-font-size",
+      minimumRem: 1.125,
+      preferredVw: 4.125,
+      maximumRem: 3.75,
+    },
+    sliding_category: {
+      cssVariable: "--animation-sliding-category-font-size",
+      minimumRem: 1,
+      preferredVw: 3,
+      maximumRem: 2,
+    },
+    board_values: {
+      cssVariable: "--animation-board-values-font-size",
+      minimumRem: 2.2,
+      preferredVw: 5,
+      maximumRem: 5,
+    },
+    board_categories: {
+      cssVariable: "--animation-board-categories-font-size",
+      minimumRem: 1,
+      preferredVw: 1.8,
+      maximumRem: 2,
+    },
+    selected_question: {
+      cssVariable: "--animation-selected-question-font-size",
+      minimumRem: 1,
+      preferredVw: 3,
+      maximumRem: 2,
+    },
+  });
   const connectionState = document.getElementById("connection-state");
   const seenEventIds = new Set();
   let stateVersion = -1;
@@ -88,15 +131,8 @@
             "scoreboard-fullscreen",
             state.scoreboard_display_full_screen,
           );
-        } else if (
-          event.type === "SCORE_UPDATED" ||
-          event.type === "STATE_SYNC" ||
-          event.type === "GAME_STARTED" ||
-          event.type === "GAME_RESET" ||
-          event.type === "GAME_FINISHED"
-        ) {
-          renderScoreboard(state);
         }
+        renderScoreboard(state, event.type === "PLAYER_BUZZED");
       }
       if (display === "animation") {
         renderAnimationDisplay(state);
@@ -195,6 +231,7 @@
   }
 
   function renderAnimationDisplay(state) {
+    applyAnimationFontSettings(state.animation_font_settings);
     const welcome = document.getElementById("welcome-screen");
     const questionScreen = document.getElementById("question-screen");
     const board = document.getElementById("question-board");
@@ -210,6 +247,24 @@
       intro.classList.add("hidden");
       board.classList.add("hidden");
       return;
+    }
+
+    function applyAnimationFontSettings(settings) {
+      for (const [settingName, preset] of Object.entries(
+        ANIMATION_FONT_SIZE_PRESETS,
+      )) {
+        const percent = settings && settings[settingName];
+        const scale =
+          Number.isInteger(percent) && percent >= 50 && percent <= 200
+            ? percent / 100
+            : 1;
+        document.body.style.setProperty(
+          preset.cssVariable,
+          `clamp(${preset.minimumRem * scale}rem, ` +
+            `${preset.preferredVw * scale}vw, ` +
+            `${preset.maximumRem * scale}rem)`,
+        );
+      }
     }
 
     if (state.selected_question_id !== null) {
@@ -320,6 +375,8 @@
     const questionText = document.getElementById("question-text");
     questionText.textContent = state.question_text;
     questionText.classList.toggle("hidden", !state.question_revealed);
+    document.getElementById("question-feedback").textContent =
+      state.feedback || "";
   }
 
   function hasCompletedBoardIntro(animationId) {
@@ -475,7 +532,7 @@
     return new Promise((resolve) => window.setTimeout(resolve, milliseconds));
   }
 
-  async function runBoardIntro(gameId, runToken) {
+  async function runBoardIntro(gameId, runToken, state) {
     const intro = document.getElementById("board-intro");
     const board = document.getElementById("question-board");
     let currentPanel = document.getElementById("board-intro-current");
@@ -592,10 +649,10 @@
 
     introAnimationStarted = true;
     const runToken = ++introRunToken;
-    void runBoardIntro(gameId, runToken);
+    void runBoardIntro(gameId, runToken, currentState);
   }
 
-  function renderScoreboard(state) {
+  function renderScoreboard(state, shouldFlashBuzzedPlayer = false) {
     setFullscreenClass(
       "scoreboard-fullscreen",
       state.scoreboard_display_full_screen,
@@ -625,39 +682,92 @@
         score.textContent = formattedScore;
       }
     }
-    const rankedTeams = [...state.teams].sort(
-      (left, right) => right.score - left.score,
-    );
-    rankedTeams.forEach((team, rank) => {
-      const card = container.querySelector(`[data-team-id="${team.team_id}"]`);
-      card.style.order = String(rank);
-    });
+    updateAnswerTimers();
+    if (shouldFlashBuzzedPlayer) flashBuzzedPlayer(state);
   }
 
   function createTeamCard(team) {
     const card = document.createElement("article");
     card.className = "team-card";
     card.dataset.teamId = team.team_id;
+    const timer = document.createElement("div");
+    timer.className = "answer-timer";
+    timer.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < 10; index += 1) {
+      const box = document.createElement("span");
+      box.className = "answer-timer-box";
+      timer.appendChild(box);
+    }
     const score = document.createElement("div");
     score.className = "team-score";
     const divider = document.createElement("div");
     divider.className = "team-divider";
     const name = document.createElement("div");
     name.className = "team-name";
-    card.append(score, divider, name);
+    card.append(timer, score, divider, name);
     return card;
+  }
+
+  function updateAnswerTimers() {
+    if (display !== "scoreboard" || !currentState) return;
+    const state = currentState;
+    const startedAt = state.timer_started_at;
+    const deadline = state.timer_deadline;
+    const now = Date.now() / 1000;
+    const timerActive =
+      state.phase === "answering" &&
+      Number.isFinite(startedAt) &&
+      Number.isFinite(deadline) &&
+      now < deadline;
+    const totalDuration =
+      Number.isFinite(startedAt) && Number.isFinite(deadline)
+        ? deadline - startedAt
+        : 0;
+    const answererTeam =
+      Number.isInteger(state.buzzed_player_index)
+        ? state.teams[state.buzzed_player_index]
+        : null;
+    document.querySelectorAll(".team-card").forEach((card) => {
+      const playerTimerActive =
+        timerActive &&
+        answererTeam !== null &&
+        card.dataset.teamId === answererTeam.team_id;
+      const timer = card.querySelector(".answer-timer");
+      timer.classList.toggle("is-active", playerTimerActive);
+      timer.querySelectorAll(".answer-timer-box").forEach((box, index) => {
+        const distanceFromEdge = Math.min(index, 9 - index);
+        const clearsAt =
+          distanceFromEdge === 4 ? totalDuration : distanceFromEdge + 1;
+        const isLit =
+          playerTimerActive &&
+          now < startedAt + clearsAt &&
+          now < deadline;
+        box.classList.toggle("is-lit", isLit);
+      });
+    });
+  }
+
+  function flashBuzzedPlayer(state) {
+    const playerIndex = state.buzzed_player_index;
+    if (!Number.isInteger(playerIndex) || !state.teams[playerIndex]) return;
+    const card = document.querySelector(
+      `[data-team-id="${state.teams[playerIndex].team_id}"]`,
+    );
+    if (!card) return;
+    card.classList.remove("buzz-flash");
+    void card.offsetWidth;
+    card.classList.add("buzz-flash");
+    window.setTimeout(() => card.classList.remove("buzz-flash"), 350);
   }
 
   function renderFinalScores(teams) {
     const finalScores = document.getElementById("final-scores");
     finalScores.replaceChildren();
-    [...teams]
-      .sort((left, right) => right.score - left.score)
-      .forEach((team) => {
-        const line = document.createElement("p");
-        line.textContent = `${team.name}: ${Number(team.score).toLocaleString()}`;
-        finalScores.appendChild(line);
-      });
+    teams.forEach((team) => {
+      const line = document.createElement("p");
+      line.textContent = `${team.name}: ${Number(team.score).toLocaleString()}`;
+      finalScores.appendChild(line);
+    });
   }
 
   function setFullscreenClass(className, enabled) {
@@ -689,43 +799,37 @@
     });
   }
 
-  function playerIndexForKey(event) {
-    if (event.code === "ControlLeft") return 0;
-    if (event.code === "Space") return 1;
-    if (
-      event.code === "NumpadEnter" ||
-      (event.key === "Enter" && event.location === 3)
-    ) {
-      return 2;
-    }
-    return null;
-  }
-
   function handlePlayerBuzz(event) {
-    if (
-      display !== "question" ||
-      !currentState ||
-      currentState.phase !== "buzz_open" ||
-      event.repeat
-    ) {
-      return;
-    }
-    const playerIndex = playerIndexForKey(event);
-    if (
-      playerIndex === null ||
-      !currentState.eligible_player_indices.includes(playerIndex) ||
-      !socket ||
-      socket.readyState !== WebSocket.OPEN
-    ) {
-      return;
-    }
-
+    const isBuzzerKey = BUZZER_KEY_CODES.has(event.code);
+    const isEnterKey = event.code === "Enter" || event.key === "Enter";
+    if (!isBuzzerKey && !isEnterKey) return;
     event.preventDefault();
     event.stopPropagation();
-    socket.send(JSON.stringify({ type: "BUZZ", player_index: playerIndex }));
+    if (
+      display !== "question" ||
+      !isBuzzerKey ||
+      event.repeat ||
+      !socket ||
+      socket.readyState !== WebSocket.OPEN
+    ) return;
+    socket.send(JSON.stringify({ type: "buzz", key: event.code }));
+  }
+
+  function preventCtrlWheelZoom(event) {
+    if (!event.ctrlKey) return;
+    event.preventDefault();
+    event.stopPropagation();
   }
 
   installFullscreenToggle();
-  document.addEventListener("keydown", handlePlayerBuzz, true);
+  if (display === "scoreboard") {
+    window.setInterval(updateAnswerTimers, 100);
+  }
+  window.addEventListener("keydown", handlePlayerBuzz, true);
+  window.addEventListener(
+    "wheel",
+    preventCtrlWheelZoom,
+    { capture: true, passive: false },
+  );
   connect();
 })();

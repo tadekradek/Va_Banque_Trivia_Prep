@@ -5,7 +5,6 @@ from pathlib import Path
 
 import streamlit as st
 from dotenv import load_dotenv
-from openai import APIError
 
 from features.free_chat.history import (
     HISTORY_PATH,
@@ -18,9 +17,15 @@ from features.free_chat.history import (
     save_prompt_response,
 )
 from features.study_assistant.context import MAX_MESSAGE_CHARS, build_context
-from services.ai import create_response, response_statistics
-from shared.config import DEFAULT_MAX_OUTPUT_TOKENS, PROJECT_DIR
+from services.ai import (
+    AI_API_ERRORS,
+    api_key_env_name,
+    create_response,
+    response_statistics,
+)
+from shared.config import DEFAULT_HISTORY_TURNS, DEFAULT_MAX_OUTPUT_TOKENS, PROJECT_DIR
 from shared.openai_ui import (
+    read_ai_settings,
     render_openai_settings,
     render_token_usage,
 )
@@ -37,6 +42,8 @@ class OpenAIChatSettings:
     verbosity: str
     instructions: str
     context_message: str
+    thinking_enabled: bool = False
+    history_turns: int = DEFAULT_HISTORY_TURNS
 
 
 @st.dialog("Saved prompt", width="large", dismissible=True)
@@ -275,6 +282,9 @@ def render(
             render_chat=render_chat,
             default_max_output_tokens=_FREE_CHAT_MAX_OUTPUT_TOKENS,
         )
+        ai = read_ai_settings(key_prefix)
+        thinking_enabled = ai.thinking_enabled
+        history_turns = ai.history_turns
     else:
         model = settings.model
         max_tokens = settings.max_output_tokens
@@ -282,6 +292,8 @@ def render(
         verbosity = settings.verbosity
         instructions = settings.instructions
         context_message = settings.context_message
+        thinking_enabled = settings.thinking_enabled
+        history_turns = settings.history_turns
         question = render_chat(max_tokens)
         if st.session_state.pop(
             f"{key_prefix}_send_to_next_pending",
@@ -308,14 +320,15 @@ def render(
         st.session_state[reset_pending_key] = True
 
     load_dotenv(PROJECT_DIR.parent / ".env", override=True)
-    api_key = os.getenv("OPENAI_API_KEY", "").strip()
+    key_name = api_key_env_name(model)
+    api_key = os.getenv(key_name, "").strip()
     if not api_key:
         st.session_state[f"{key_prefix}_error"] = (
-            "OPENAI_API_KEY is missing. Add it to the repository .env file."
+            f"{key_name} is missing. Add it to the repository .env file."
         )
         st.rerun()
 
-    with st.spinner("Contacting OpenAI..."):
+    with st.spinner("Contacting model..."):
         try:
             response = create_response(
                 api_key=api_key,
@@ -327,15 +340,16 @@ def render(
                         if context_message.strip()
                         else []
                     ),
-                    *build_context(messages[:-1], question),
+                    *build_context(messages[:-1], question, max_turns=history_turns),
                 ],
                 max_output_tokens=max_tokens,
                 reasoning_effort=reasoning_effort,
                 verbosity=verbosity,
+                thinking_enabled=thinking_enabled,
             )
-        except APIError as error:
+        except AI_API_ERRORS as error:
             st.session_state[f"{key_prefix}_error"] = (
-                f"OpenAI request failed: {error}"
+                f"Model request failed: {error}"
             )
             st.rerun()
 
@@ -347,7 +361,7 @@ def render(
     if stats["status"] != "completed":
         user_message["usage"] = usage
         st.session_state[f"{key_prefix}_error"] = (
-            f"OpenAI response was not completed: {stats['status']}; "
+            f"Response was not completed: {stats['status']}; "
             f"reason: {stats['incomplete_reason'] or 'unavailable'}."
         )
         st.rerun()
@@ -356,7 +370,7 @@ def render(
     if not answer:
         user_message["usage"] = usage
         st.session_state[f"{key_prefix}_error"] = (
-            "OpenAI returned no text. Try another question or token limit."
+            "The model returned no text. Try another question or token limit."
         )
         st.rerun()
 

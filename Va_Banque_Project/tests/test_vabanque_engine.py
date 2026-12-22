@@ -450,7 +450,7 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         )
     )
     assert sum(
-        selectbox.label == "OpenAI model" for selectbox in app.selectbox
+        selectbox.label == "Model" for selectbox in app.selectbox
     ) == 3
     assert sum(
         number_input.label == "Maximum output tokens"
@@ -767,7 +767,7 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         for button in app.button
     )
     assert sum(
-        selectbox.label == "OpenAI model" for selectbox in app.selectbox
+        selectbox.label == "Model" for selectbox in app.selectbox
     ) == 3
     assert model_inputs[1][0]["content"] == initial_type_context
     assert any(

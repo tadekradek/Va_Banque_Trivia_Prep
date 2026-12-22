@@ -2,12 +2,16 @@ from __future__ import annotations
 
 from dataclasses import replace
 import time
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from features.vabanque_game.state import (
+    ANIMATION_FONT_SCALE_MAX,
+    ANIMATION_FONT_SCALE_MIN,
+    ANIMATION_FONT_SCALE_STEP,
     ANSWER_SECONDS,
     BUZZ_SECONDS,
+    BUZZER_KEY_PLAYER_MAP,
     PLAYER_INDICES,
     SOUND_DURATION_SECONDS,
     AnswerResult,
@@ -15,6 +19,7 @@ from features.vabanque_game.state import (
     QuizCategory,
     QuizQuestion,
     QuestionHistoryEntry,
+    ScoreChange,
     Team,
     initial_game_state,
     question_for_game_state,
@@ -128,11 +133,38 @@ def _with_buzz_window(game_state: GameState, started_at: float) -> GameState:
     return replace(
         game_state,
         phase="buzz_open",
+        buzzer_state="OPEN",
         buzzed_player_index=None,
         timer_deadline=started_at + BUZZ_SECONDS + SOUND_DURATION_SECONDS,
         sound_at=started_at + BUZZ_SECONDS,
         sound_event_id=uuid4().hex,
         feedback="Buzzers are open for the remaining players.",
+    )
+
+
+def _with_score_change(
+    game_state: GameState,
+    team_index: int,
+    delta: int,
+    *,
+    source: Literal["question", "manual"] = "manual",
+) -> GameState:
+    teams = list(game_state.teams)
+    team = teams[team_index]
+    teams[team_index] = replace(team, score=team.score + delta)
+    return replace(
+        game_state,
+        teams=(teams[0], teams[1], teams[2]),
+        score_history=(
+            *game_state.score_history,
+            ScoreChange(
+                question_id=game_state.selected_question_id,
+                team_index=team_index,
+                delta=delta,
+                source=source,
+            ),
+        ),
+        feedback=f"{team.name}'s score changed by {delta:+,} points.",
     )
 
 
@@ -229,6 +261,7 @@ def transition_game_state(
                 current,
                 status="finished",
                 phase="ready",
+                buzzer_state="CLOSED",
                 timer_deadline=None,
                 sound_at=None,
                 sound_event_id=None,
@@ -260,6 +293,7 @@ def transition_game_state(
                 question_revealed=True,
                 answer_revealed=False,
                 phase="reading",
+                buzzer_state="CLOSED",
                 eligible_player_indices=PLAYER_INDICES,
                 buzzed_player_index=None,
                 timer_deadline=None,
@@ -290,33 +324,32 @@ def transition_game_state(
         _require_question(current)
         if not current.question_revealed:
             raise InvalidGameCommand("Reveal the question before opening buzzers.")
-        if current.phase != "reading":
+        if current.phase != "reading" or current.buzzer_state != "CLOSED":
             raise InvalidGameCommand("The question is not ready for a buzz window.")
-        if not current.eligible_player_indices:
-            raise InvalidGameCommand("No players remain eligible to buzz in.")
-        return _with_buzz_window(current, command_time), "BUZZERS_OPENED"
+        opened = replace(current, eligible_player_indices=PLAYER_INDICES)
+        return _with_buzz_window(opened, command_time), "BUZZERS_OPENED"
 
     if command_type == "SUBMIT_BUZZ":
-        _require_active_game(current)
-        player_index = _required_int(payload, "player_index")
-        if player_index not in PLAYER_INDICES:
-            raise InvalidGameCommand("The buzzer player index must be 0, 1, or 2.")
+        key = payload.get("key")
+        if not isinstance(key, str):
+            raise InvalidGameCommand("The buzzer key must be a key code.")
+        player_index = BUZZER_KEY_PLAYER_MAP.get(key)
+        if player_index is None:
+            return None
         if (
-            current.phase != "buzz_open"
+            current.status != "active"
+            or current.buzzer_state != "OPEN"
+            or current.phase != "buzz_open"
             or current.timer_deadline is None
             or command_time >= current.timer_deadline
             or player_index not in current.eligible_player_indices
         ):
-            raise InvalidGameCommand("The buzz window is closed for that player.")
+            return None
         return (
             replace(
                 current,
                 phase="answering",
-                eligible_player_indices=tuple(
-                    index
-                    for index in current.eligible_player_indices
-                    if index != player_index
-                ),
+                buzzer_state="LOCKED",
                 buzzed_player_index=player_index,
                 timer_deadline=(
                     command_time + ANSWER_SECONDS + SOUND_DURATION_SECONDS
@@ -334,7 +367,8 @@ def transition_game_state(
     if command_type == "TIMER_EXPIRED":
         expected_sound_event_id = payload.get("sound_event_id")
         if (
-            current.phase not in {"buzz_open", "answering"}
+            current.buzzer_state == "CLOSED"
+            or current.phase not in {"buzz_open", "answering"}
             or current.timer_deadline is None
             or current.sound_event_id != expected_sound_event_id
             or command_time < current.timer_deadline
@@ -358,6 +392,9 @@ def transition_game_state(
             replace(
                 current,
                 phase="awaiting_host",
+                buzzer_state=(
+                    "CLOSED" if current.buzzer_state == "OPEN" else "LOCKED"
+                ),
                 timer_deadline=None,
                 sound_at=None,
                 sound_event_id=None,
@@ -370,14 +407,26 @@ def transition_game_state(
     if command_type == "CHANCE_REMAINING":
         _require_active_game(current)
         _require_question(current)
-        if current.phase not in {"answering", "awaiting_host"}:
+        if (
+            current.phase not in {"answering", "awaiting_host"}
+            or current.buzzer_state != "LOCKED"
+        ):
             raise InvalidGameCommand("There is no player answer to judge.")
         if current.buzzed_player_index is None:
             raise InvalidGameCommand("No player has buzzed in on this question.")
-        if not current.eligible_player_indices:
+        if current.last_answer_result == "correct":
+            raise InvalidGameCommand("The correct answer has ended this question.")
+        remaining_eligible = tuple(
+            index
+            for index in current.eligible_player_indices
+            if index != current.buzzed_player_index
+        )
+        if not remaining_eligible:
             updated = replace(
                 current,
                 phase="awaiting_host",
+                buzzer_state="CLOSED",
+                eligible_player_indices=(),
                 timer_deadline=None,
                 sound_at=None,
                 sound_event_id=None,
@@ -386,7 +435,11 @@ def transition_game_state(
             )
             return updated, "CHANCE_EXHAUSTED"
         next_window = _with_buzz_window(
-            replace(current, last_answer_result="incorrect"),
+            replace(
+                current,
+                eligible_player_indices=remaining_eligible,
+                last_answer_result="incorrect",
+            ),
             command_time,
         )
         return next_window, "CHANCE_FOR_REMAINING_PLAYERS"
@@ -411,6 +464,11 @@ def transition_game_state(
                 current,
                 answer_revealed=True,
                 phase="awaiting_host",
+                buzzer_state=(
+                    "CLOSED"
+                    if command_type == "MARK_ANSWER_CORRECT"
+                    else current.buzzer_state
+                ),
                 timer_deadline=None,
                 sound_at=None,
                 sound_event_id=None,
@@ -465,6 +523,7 @@ def transition_game_state(
                 question_revealed=False,
                 answer_revealed=False,
                 phase="ready",
+                buzzer_state="CLOSED",
                 eligible_player_indices=PLAYER_INDICES,
                 buzzed_player_index=None,
                 timer_deadline=None,
@@ -475,6 +534,64 @@ def transition_game_state(
             "QUESTION_CLOSED",
         )
 
+    if command_type == "SET_QUESTION_SCORE":
+        _require_active_game(current)
+        _require_question(current)
+        result = _required_string(payload, "result")
+        if result not in {"award", "deduct"}:
+            raise InvalidGameCommand("Score result must be award or deduct.")
+        team_index = _required_int(payload, "team_index")
+        if team_index not in PLAYER_INDICES:
+            raise InvalidGameCommand("Team index must be 0, 1, or 2.")
+        question = question_for_game_state(
+            current,
+            current.selected_question_id or "",
+        )
+        delta = question.points if result == "award" else -question.points
+        updated = _with_score_change(
+            current,
+            team_index,
+            delta,
+            source="question",
+        )
+        return updated, "SCORE_UPDATED"
+
+    if command_type == "EDIT_TEAM_SCORE":
+        _require_active_game(current)
+        team_index = _required_int(payload, "team_index")
+        delta = _required_int(payload, "delta")
+        if team_index not in PLAYER_INDICES:
+            raise InvalidGameCommand("Team index must be 0, 1, or 2.")
+        if delta not in {-100, 100}:
+            raise InvalidGameCommand("Manual score edits must be exactly 100 points.")
+        return (
+            _with_score_change(current, team_index, delta),
+            "SCORE_UPDATED",
+        )
+
+    if command_type == "REVERT_SCORE":
+        _require_active_game(current)
+        if not current.score_history:
+            raise InvalidGameCommand("There is no score change to revert.")
+        change = current.score_history[-1]
+        teams = list(current.teams)
+        team = teams[change.team_index]
+        teams[change.team_index] = replace(
+            team,
+            score=team.score - change.delta,
+        )
+        return (
+            replace(
+                current,
+                teams=(teams[0], teams[1], teams[2]),
+                score_history=current.score_history[:-1],
+                feedback=(
+                    f"Reverted {team.name}'s {change.delta:+,} point change."
+                ),
+            ),
+            "SCORE_REVERTED",
+        )
+
     if command_type in {"UPDATE_SCORE", "ADJUST_SCORE"}:
         _require_active_game(current)
         team_index = _required_int(payload, "team_index")
@@ -483,18 +600,12 @@ def transition_game_state(
         teams = list(current.teams)
         if command_type == "UPDATE_SCORE":
             score = _required_int(payload, "score")
+            delta = score - teams[team_index].score
         else:
             delta = _required_int(payload, "delta")
-            score = teams[team_index].score + delta
-        teams[team_index] = replace(teams[team_index], score=score)
-        return (
-            replace(
-                current,
-                teams=(teams[0], teams[1], teams[2]),
-                feedback=f"{teams[team_index].name}'s score updated.",
-            ),
-            "SCORE_UPDATED",
-        )
+        if delta == 0:
+            return None
+        return _with_score_change(current, team_index, delta), "SCORE_UPDATED"
 
     if command_type == "CHANGE_ROUND":
         _require_active_game(current)
@@ -551,5 +662,40 @@ def transition_game_state(
         if getattr(current, field_name) == full_screen:
             return None
         return replace(current, **{field_name: full_screen}), "DISPLAY_MODE_CHANGED"
+
+    if command_type == "SET_ANIMATION_FONT_SETTING":
+        _require_active_game(current)
+        setting = _required_string(payload, "setting")
+        value = _required_int(payload, "value")
+        setting_fields = {
+            "opening_title",
+            "sliding_title",
+            "sliding_category",
+            "board_values",
+            "board_categories",
+            "selected_question",
+        }
+        if setting not in setting_fields:
+            raise InvalidGameCommand("Unknown animation font setting.")
+        if (
+            not ANIMATION_FONT_SCALE_MIN
+            <= value
+            <= ANIMATION_FONT_SCALE_MAX
+            or (value - ANIMATION_FONT_SCALE_MIN)
+            % ANIMATION_FONT_SCALE_STEP
+        ):
+            raise InvalidGameCommand(
+                "Animation font sizes must be between 50% and 200% in 5% steps."
+            )
+        if getattr(current.animation_font_settings, setting) == value:
+            return None
+        font_settings = replace(
+            current.animation_font_settings,
+            **{setting: value},
+        )
+        return (
+            replace(current, animation_font_settings=font_settings),
+            "ANIMATION_FONT_SETTING_CHANGED",
+        )
 
     raise InvalidGameCommand(f"Unknown game command: {command_type}")

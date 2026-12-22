@@ -44,7 +44,11 @@ are stored in `../data/vabanque_game_state.sqlite3`; host commands require a
 per-run token, while the separate displays are read-only WebSocket clients.
 The painting assistant uses the OpenAI Responses API. Set `OPENAI_API_KEY` in
 this project's `.env` or the repository-root `.env`; the repository-root value
-takes precedence. Never commit keys. Other app pages have no authentication;
+takes precedence. Chat and Vabanque AI features can also use Anthropic's
+`claude-haiku-5-5` (the default model), which requires `ANTHROPIC_API_KEY` in
+the same `.env` locations. Haiku settings include max output tokens, chatbot
+instructions (sent as `system`), history turns, and reasoning
+level (extended thinking and effort). Never commit keys. Other app pages have no authentication;
 use the app locally.
 Chatbot system instructions are stored in the project's `chatbot_instructions/`
 directory as individual UTF-8 `.txt` files, named by page, tab, and chat number.

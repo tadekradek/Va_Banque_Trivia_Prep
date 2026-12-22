@@ -14,13 +14,15 @@ from features.vabanque_game.api_client import (
 )
 from features.vabanque_engine.saved_categories import load_saved_categories
 from features.vabanque_game.state import (
+    ANIMATION_FONT_SCALE_MAX,
+    ANIMATION_FONT_SCALE_MIN,
+    ANIMATION_FONT_SCALE_STEP,
     GameState,
     PLAYERS,
     question_for_game_state,
-    questions_for_game_state,
 )
 
-
+_CONTROLLER_SCALE_PERCENT = 100
 _SOUND_PATH = (
     Path(__file__).resolve().parent
     / "assets"
@@ -63,7 +65,6 @@ def render() -> None:
         _sound_data_uri() if game_state.sound_event_id is not None else ""
     )
     components.render_sound_player(game_state, sound_data_uri)
-    components.render_keyboard_buzzers(game_state, _submit_buzz)
     components.render_controller_event_bridge(
         game_state.state_version,
         api_client.DISPLAY_BASE_URL,
@@ -71,10 +72,8 @@ def render() -> None:
 
 
 def _render_controller(game_state: GameState) -> None:
-    button_size = _controller_scale_value()
     if game_state.status == "not_started":
         _render_game_setup()
-        _render_controller_scale_control()
         return
 
     if game_state.status == "finished":
@@ -91,11 +90,11 @@ def _render_controller(game_state: GameState) -> None:
             _run_command("RESET_GAME", {}, "New game setup opened.")
             for index in range(len(PLAYERS)):
                 st.session_state.pop(f"vabanque-team-name-{index}", None)
+                st.session_state.pop(f"vabanque-score-edit-open-{index}", None)
             st.session_state.pop("vabanque-selected-category-record-ids", None)
             st.rerun()
         _render_screen_links(game_state)
         _render_display_controls(game_state)
-        _render_controller_scale_control()
         return
 
     components.render_question_board(
@@ -103,7 +102,7 @@ def _render_controller(game_state: GameState) -> None:
         _select_question,
         interactive=True,
         compact=True,
-        compact_scale=button_size,
+        compact_scale=_CONTROLLER_SCALE_PERCENT,
     )
 
     _render_question_controls_panel(game_state)
@@ -113,9 +112,33 @@ def _render_controller(game_state: GameState) -> None:
     ):
         _render_next_round_setup(game_state)
 
-    _render_score_controls(game_state, button_size)
+    _render_score_controls(game_state)
 
-    finish_column, reset_column = st.columns(2)
+    revert_column, history_column, reset_column, finish_column = st.columns(4)
+    with revert_column:
+        if st.button(
+            "Revert",
+            disabled=not game_state.score_history,
+            key="vabanque-revert-score",
+            use_container_width=True,
+        ):
+            _run_command("REVERT_SCORE", {}, "Last score change reverted.")
+            st.rerun()
+    with history_column:
+        if st.button(
+            "History",
+            key="vabanque-score-history",
+            use_container_width=True,
+        ):
+            _render_score_history_dialog(game_state)
+    with reset_column:
+        if st.button("Reset game and scores", key="vabanque-reset-game"):
+            _run_command("RESET_GAME", {}, "Game reset.")
+            for index in range(len(PLAYERS)):
+                st.session_state.pop(f"vabanque-team-name-{index}", None)
+                st.session_state.pop(f"vabanque-score-edit-open-{index}", None)
+            st.session_state.pop("vabanque-selected-category-record-ids", None)
+            st.rerun()
     with finish_column:
         if st.button(
             "End game",
@@ -124,19 +147,78 @@ def _render_controller(game_state: GameState) -> None:
         ):
             _run_command("FINISH_GAME", {}, "Game finished.")
             st.rerun()
-    with reset_column:
-        if st.button("Reset game and scores", key="vabanque-reset-game"):
-            _run_command("RESET_GAME", {}, "Game reset.")
-            for index in range(len(PLAYERS)):
-                st.session_state.pop(f"vabanque-score-{index}", None)
-                st.session_state.pop(f"vabanque-team-name-{index}", None)
-            st.session_state.pop("vabanque-selected-category-record-ids", None)
-            st.rerun()
 
     _render_screen_links(game_state)
     _render_display_controls(game_state)
     st.subheader(f"Round {game_state.current_round}")
-    _render_controller_scale_control()
+    _render_animation_font_controls(game_state)
+
+
+def _render_animation_font_controls(game_state: GameState) -> None:
+    st.subheader("Animation display font sizes")
+    settings = (
+        (
+            "opening_title",
+            "Opening Va banque title",
+            game_state.animation_font_settings.opening_title,
+        ),
+        (
+            "sliding_title",
+            "Sliding panel title",
+            game_state.animation_font_settings.sliding_title,
+        ),
+        (
+            "sliding_category",
+            "Sliding panel category",
+            game_state.animation_font_settings.sliding_category,
+        ),
+        (
+            "board_values",
+            "Board question values",
+            game_state.animation_font_settings.board_values,
+        ),
+        (
+            "board_categories",
+            "Board category names",
+            game_state.animation_font_settings.board_categories,
+        ),
+        (
+            "selected_question",
+            "Selected question text",
+            game_state.animation_font_settings.selected_question,
+        ),
+    )
+    for row_start in range(0, len(settings), 3):
+        columns = st.columns(3)
+        for column, (setting, label, value) in zip(
+            columns,
+            settings[row_start : row_start + 3],
+        ):
+            widget_key = f"vabanque-animation-font-{setting}"
+            if st.session_state.get(widget_key) != value:
+                st.session_state[widget_key] = value
+            with column:
+                st.slider(
+                    label,
+                    min_value=ANIMATION_FONT_SCALE_MIN,
+                    max_value=ANIMATION_FONT_SCALE_MAX,
+                    step=ANIMATION_FONT_SCALE_STEP,
+                    format="%d%%",
+                    key=widget_key,
+                    on_change=_save_animation_font_setting,
+                    args=(setting, widget_key),
+                )
+
+
+def _save_animation_font_setting(setting: str, widget_key: str) -> None:
+    _run_command(
+        "SET_ANIMATION_FONT_SETTING",
+        {
+            "setting": setting,
+            "value": st.session_state[widget_key],
+        },
+        "Animation display font size updated.",
+    )
 
 
 def _render_host_button_styles() -> None:
@@ -148,6 +230,8 @@ def _render_host_button_styles() -> None:
         ".st-key-vabanque-start-animation",
         ".st-key-vabanque-finish-game",
         ".st-key-vabanque-reset-game",
+        ".st-key-vabanque-revert-score",
+        ".st-key-vabanque-score-history",
         ".st-key-vabanque-fullscreen-question",
         ".st-key-vabanque-fullscreen-scoreboard",
         *(
@@ -156,6 +240,9 @@ def _render_host_button_styles() -> None:
             for selector in (
                 f".st-key-vabanque-award-{index}",
                 f".st-key-vabanque-deduct-{index}",
+                f".st-key-vabanque-score-edit-{index}",
+                f".st-key-vabanque-score-plus-{index}",
+                f".st-key-vabanque-score-minus-{index}",
             )
         ),
     )
@@ -194,60 +281,8 @@ def _render_host_button_styles() -> None:
     )
 
 
-def _controller_scale_value() -> int:
-    state_key = "vabanque-controller-scale"
-    widget_key = "vabanque-controller-scale-slider"
-    if state_key not in st.session_state:
-        previous_size = st.session_state.get("vabanque-board-button-size", 60)
-        if (
-            isinstance(previous_size, bool)
-            or not isinstance(previous_size, int)
-            or not 20 <= previous_size <= 100
-            or previous_size % 5 != 0
-        ):
-            previous_size = 60
-        st.session_state[state_key] = previous_size
-    if st.session_state.get(widget_key) != st.session_state[state_key]:
-        st.session_state[widget_key] = st.session_state[state_key]
-    return int(st.session_state[state_key])
-
-
-def _render_controller_scale_control() -> None:
-    state_key = "vabanque-controller-scale"
-    widget_key = "vabanque-controller-scale-slider"
-    _controller_scale_value()
-    st.slider(
-        "Overall controller scale (%)",
-        min_value=20,
-        max_value=100,
-        step=5,
-        format="%d%%",
-        key=widget_key,
-        on_change=_save_controller_scale,
-        args=(state_key, widget_key),
-        help="Scales the board text and score controls while preserving the board layout.",
-    )
-
-
 def _render_question_controls_panel(game_state: GameState) -> None:
     has_question = game_state.selected_question_id is not None
-    available_questions = questions_for_game_state(game_state)
-    placeholder_question = next(
-        (
-            question
-            for question in available_questions
-            if question.question_id not in game_state.used_question_ids
-        ),
-        available_questions[0],
-    )
-    panel_question = (
-        question_for_game_state(
-            game_state,
-            game_state.selected_question_id,
-        )
-        if has_question
-        else placeholder_question
-    )
     can_open_buzzers = (
         has_question
         and game_state.phase == "reading"
@@ -260,12 +295,19 @@ def _render_question_controls_panel(game_state: GameState) -> None:
         raise RuntimeError("The answering phase has no buzzer team.")
     can_mark_correct = has_question and game_state.phase == "answering"
     can_offer_chance = has_question and (
-        game_state.phase == "answering"
+        (
+            game_state.phase == "answering"
+            and game_state.buzzer_state == "LOCKED"
+        )
         or (
             game_state.phase == "awaiting_host"
+            and game_state.buzzer_state == "LOCKED"
             and game_state.last_answer_result != "correct"
-            and bool(game_state.eligible_player_indices)
             and game_state.buzzed_player_index is not None
+            and any(
+                index != game_state.buzzed_player_index
+                for index in game_state.eligible_player_indices
+            )
         )
     )
     can_close_question = (
@@ -276,7 +318,7 @@ def _render_question_controls_panel(game_state: GameState) -> None:
         if game_state.last_answer_result == "no_answer"
         else "Close question"
     )
-    if game_state.phase == "buzz_open":
+    if game_state.buzzer_state == "OPEN":
         information = "Buzzer Open"
     elif game_state.last_answer_result == "no_answer":
         information = "No player volunteered"
@@ -284,10 +326,17 @@ def _render_question_controls_panel(game_state: GameState) -> None:
         game_state.phase in {"answering", "awaiting_host"}
         and game_state.buzzed_player_index is not None
     ):
-        information = (
-            f"Player {game_state.buzzed_player_index + 1} "
-            "Takes the question"
+        buzzer_label = (
+            "Locked"
+            if game_state.buzzer_state == "LOCKED"
+            else "Closed"
         )
+        information = (
+            f"{game_state.teams[game_state.buzzed_player_index].name} "
+            f"Takes the question — Buzzer {buzzer_label}"
+        )
+    elif has_question:
+        information = "Buzzer Closed"
     else:
         information = ""
 
@@ -322,7 +371,7 @@ def _render_question_controls_panel(game_state: GameState) -> None:
                 value=(
                     game_state.question_text
                     if has_question
-                    else panel_question.question_text
+                    else ""
                 ),
                 key="vabanque-question-to-read",
                 height=120,
@@ -350,7 +399,7 @@ def _render_question_controls_panel(game_state: GameState) -> None:
                 value=(
                     game_state.answer_text
                     if has_question
-                    else panel_question.answer_text
+                    else ""
                 ),
                 key="vabanque-answer",
                 height=120,
@@ -373,7 +422,7 @@ def _render_question_controls_panel(game_state: GameState) -> None:
         buzzer_row = st.columns(2, gap="small")
         with buzzer_row[0]:
             if st.button(
-                "Open Buzzers for Players",
+                "Open buzzer",
                 type="primary",
                 disabled=not can_open_buzzers,
                 use_container_width=True,
@@ -433,10 +482,6 @@ def _render_controller_text_area(
         disabled=True,
         key=key,
     )
-
-
-def _save_controller_scale(state_key: str, widget_key: str) -> None:
-    st.session_state[state_key] = st.session_state[widget_key]
 
 
 def _render_saved_category_selection(
@@ -708,21 +753,15 @@ def _render_display_controls(game_state: GameState) -> None:
                 st.rerun()
 
 
-def _render_score_controls(game_state: GameState, control_scale: int) -> None:
-    scale = max(0.2, min(1.0, control_scale / 100))
+def _render_score_controls(game_state: GameState) -> None:
+    scale = _CONTROLLER_SCALE_PERCENT / 100
     field_height = max(10, round(40 * scale))
     counter_width = max(14, round(34 * scale))
     action_height = max(10, round(40 * scale))
     font_size = max(0.4, 0.9 * scale)
     widget_label_size = max(0.4, 0.85 * scale)
     control_gap = max(0.05, 0.35 * scale)
-    number_widgets = (
-        ".st-key-vabanque-score-adjustment",
-        *(
-            f".st-key-vabanque-score-{index}"
-            for index in range(len(game_state.teams))
-        ),
-    )
+    number_widgets = (".st-key-vabanque-score-adjustment",)
     number_inputs = ",\n".join(
         f"{selector} input" for selector in number_widgets
     )
@@ -740,6 +779,9 @@ def _render_score_controls(game_state: GameState, control_scale: int) -> None:
         for selector in (
             f".st-key-vabanque-award-{index} button",
             f".st-key-vabanque-deduct-{index} button",
+            f".st-key-vabanque-score-edit-{index} button",
+            f".st-key-vabanque-score-plus-{index} button",
+            f".st-key-vabanque-score-minus-{index} button",
         )
     )
     st.markdown(
@@ -788,29 +830,31 @@ def _render_score_controls(game_state: GameState, control_scale: int) -> None:
     )
     with st.container(key="vabanque-score-controls"):
         st.markdown("#### Team scores")
-        adjustment = st.number_input(
+        selected_question = (
+            question_for_game_state(
+                game_state,
+                game_state.selected_question_id,
+            )
+            if game_state.selected_question_id is not None
+            else None
+        )
+        question_points = (
+            selected_question.points if selected_question is not None else 100
+        )
+        points_key = "vabanque-score-adjustment"
+        if st.session_state.get(points_key) != question_points:
+            st.session_state[points_key] = question_points
+        st.number_input(
             "Points to award or deduct",
-            min_value=1,
-            value=100,
+            min_value=0,
             step=100,
-            key="vabanque-score-adjustment",
+            key=points_key,
+            disabled=True,
         )
         columns = st.columns(len(game_state.teams), gap="small")
         for index, (column, team) in enumerate(zip(columns, game_state.teams)):
             with column:
-                score_key = f"vabanque-score-{index}"
-                if (
-                    score_key not in st.session_state
-                    or st.session_state[score_key] != team.score
-                ):
-                    st.session_state[score_key] = team.score
-                st.number_input(
-                    team.name,
-                    key=score_key,
-                    step=100,
-                    on_change=_set_score,
-                    args=(index, score_key),
-                )
+                st.metric(team.name, f"{team.score:,}")
                 award_column, deduct_column = st.columns(2, gap="small")
                 with award_column:
                     if st.button(
@@ -818,10 +862,25 @@ def _render_score_controls(game_state: GameState, control_scale: int) -> None:
                         key=f"vabanque-award-{index}",
                         use_container_width=True,
                     ):
+                        payload = (
+                            {
+                                "team_index": index,
+                                "result": "award",
+                            }
+                            if selected_question is not None
+                            else {
+                                "team_index": index,
+                                "delta": question_points,
+                            }
+                        )
                         _run_command(
-                            "ADJUST_SCORE",
-                            {"team_index": index, "delta": int(adjustment)},
-                            f"Awarded {int(adjustment)} points to {team.name}.",
+                            (
+                                "SET_QUESTION_SCORE"
+                                if selected_question is not None
+                                else "ADJUST_SCORE"
+                            ),
+                            payload,
+                            f"Awarded {question_points} points to {team.name}.",
                         )
                         st.rerun()
                 with deduct_column:
@@ -830,22 +889,95 @@ def _render_score_controls(game_state: GameState, control_scale: int) -> None:
                         key=f"vabanque-deduct-{index}",
                         use_container_width=True,
                     ):
+                        payload = (
+                            {
+                                "team_index": index,
+                                "result": "deduct",
+                            }
+                            if selected_question is not None
+                            else {
+                                "team_index": index,
+                                "delta": -question_points,
+                            }
+                        )
                         _run_command(
-                            "ADJUST_SCORE",
-                            {"team_index": index, "delta": -int(adjustment)},
-                            f"Deducted {int(adjustment)} points from {team.name}.",
+                            (
+                                "SET_QUESTION_SCORE"
+                                if selected_question is not None
+                                else "ADJUST_SCORE"
+                            ),
+                            payload,
+                            f"Deducted {question_points} points from {team.name}.",
                         )
                         st.rerun()
+                edit_key = f"vabanque-score-edit-open-{index}"
+                editing = bool(st.session_state.get(edit_key, False))
+                if st.button(
+                    "Done" if editing else "Edit",
+                    key=f"vabanque-score-edit-{index}",
+                    use_container_width=True,
+                ):
+                    st.session_state[edit_key] = not editing
+                    st.rerun()
+                if editing:
+                    plus_column, minus_column = st.columns(2, gap="small")
+                    with plus_column:
+                        if st.button(
+                            "+100",
+                            key=f"vabanque-score-plus-{index}",
+                            use_container_width=True,
+                        ):
+                            _run_command(
+                                "EDIT_TEAM_SCORE",
+                                {"team_index": index, "delta": 100},
+                                f"Added 100 points to {team.name}.",
+                            )
+                            st.rerun()
+                    with minus_column:
+                        if st.button(
+                            "-100",
+                            key=f"vabanque-score-minus-{index}",
+                            use_container_width=True,
+                        ):
+                            _run_command(
+                                "EDIT_TEAM_SCORE",
+                                {"team_index": index, "delta": -100},
+                                f"Removed 100 points from {team.name}.",
+                            )
+                            st.rerun()
 
 
-def _set_score(team_index: int, widget_key: str) -> None:
-    score = st.session_state.get(widget_key)
-    if isinstance(score, int) and not isinstance(score, bool):
-        _run_command(
-            "UPDATE_SCORE",
-            {"team_index": team_index, "score": score},
-            "Team score updated.",
-        )
+@st.dialog("Score history", width="large")
+def _render_score_history_dialog(game_state: GameState) -> None:
+    if not game_state.score_history:
+        st.info("No score changes have been recorded in this game.")
+        return
+
+    headers = st.columns(4)
+    for column, label in zip(
+        headers,
+        ("Question ID", *(team.name for team in game_state.teams)),
+    ):
+        with column:
+            st.markdown(f"**{label}**")
+
+    for change in game_state.score_history:
+        row = st.columns(4)
+        question_id = change.question_id or "Manual adjustment"
+        for column, value in zip(
+            row,
+            (
+                question_id,
+                *(
+                    f"{change.delta:+,}"
+                    if change.team_index == index
+                    else "—"
+                    for index in range(len(game_state.teams))
+                ),
+            ),
+        ):
+            with column:
+                st.write(value)
 
 
 def _select_question(question_id: str) -> None:
@@ -855,14 +987,6 @@ def _select_question(question_id: str) -> None:
         "Question selected.",
     )
     st.rerun()
-
-
-def _submit_buzz(player_index: int) -> bool:
-    return _run_command(
-        "SUBMIT_BUZZ",
-        {"player_index": player_index},
-        f"Team {player_index + 1} buzzed in.",
-    ) is not None
 
 
 def _run_command(
