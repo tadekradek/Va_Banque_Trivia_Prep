@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 from html import escape
+import math
 from pathlib import Path
 import sqlite3
 
@@ -14,25 +15,44 @@ from features.vabanque_game.api_client import (
 )
 from features.vabanque_engine.saved_categories import load_saved_categories
 from features.vabanque_game.state import (
-    ANIMATION_FONT_SCALE_MAX,
-    ANIMATION_FONT_SCALE_MIN,
-    ANIMATION_FONT_SCALE_STEP,
+    HOST_DISPLAY_SIZE_STEP_PX,
+    ANIMATION_FONT_SIZE_REFERENCE_WIDTH_PX,
+    ANIMATION_FONT_SIZE_STEP_PX,
     GameState,
     PLAYERS,
+    PREMIA_ROW_DEFAULT_WEIGHTS,
+    animation_font_size_bounds,
+    host_display_size_bounds,
+    premia_wager_limit,
     question_for_game_state,
 )
 
 _CONTROLLER_SCALE_PERCENT = 100
+_CONTROLLER_TEXT_AREA_MIN_HEIGHT_PX = 60
+_CONTROLLER_TEXT_AREA_FONT_PADDING_PX = 20
 _SOUND_PATH = (
     Path(__file__).resolve().parent
     / "assets"
     / "jeopardy_error_sound.mp3"
 )
+_PREMIA_SOUND_PATH = (
+    Path(__file__).resolve().parent
+    / "assets"
+    / "premia_entrance.mp3"
+)
+_PREMIA_WAGER_WIDGET_KEY = "vabanque-premia-wager"
+_PREMIA_WIDGET_QUESTION_KEY = "vabanque-premia-widget-question-id"
 
 
 @st.cache_data(show_spinner=False)
 def _sound_data_uri() -> str:
     encoded_sound = b64encode(_SOUND_PATH.read_bytes()).decode("ascii")
+    return f"data:audio/mpeg;base64,{encoded_sound}"
+
+
+@st.cache_data(show_spinner=False)
+def _premia_sound_data_uri() -> str:
+    encoded_sound = b64encode(_PREMIA_SOUND_PATH.read_bytes()).decode("ascii")
     return f"data:audio/mpeg;base64,{encoded_sound}"
 
 
@@ -61,10 +81,27 @@ def render() -> None:
 
     _render_host_button_styles()
     _render_controller(game_state)
-    sound_data_uri = (
-        _sound_data_uri() if game_state.sound_event_id is not None else ""
+    premia_sound_data_uri = (
+        _premia_sound_data_uri()
+        if (
+            game_state.status == "active"
+            and game_state.premia_question_id is not None
+            and game_state.selected_question_id is None
+        )
+        else ""
     )
-    components.render_sound_player(game_state, sound_data_uri)
+    sound_data_uri = ""
+    if game_state.sound_event_id is not None:
+        sound_data_uri = (
+            premia_sound_data_uri or _premia_sound_data_uri()
+            if game_state.sound_kind == "premia"
+            else _sound_data_uri()
+        )
+    components.render_sound_player(
+        game_state,
+        sound_data_uri,
+        premia_sound_data_uri,
+    )
     components.render_controller_event_bridge(
         game_state.state_version,
         api_client.DISPLAY_BASE_URL,
@@ -73,7 +110,7 @@ def render() -> None:
 
 def _render_controller(game_state: GameState) -> None:
     if game_state.status == "not_started":
-        _render_game_setup()
+        _render_game_setup(game_state)
         return
 
     if game_state.status == "finished":
@@ -93,8 +130,7 @@ def _render_controller(game_state: GameState) -> None:
                 st.session_state.pop(f"vabanque-score-edit-open-{index}", None)
             st.session_state.pop("vabanque-selected-category-record-ids", None)
             st.rerun()
-        _render_screen_links(game_state)
-        _render_display_controls(game_state)
+        _render_beginning_game_panel(game_state)
         return
 
     components.render_question_board(
@@ -103,6 +139,7 @@ def _render_controller(game_state: GameState) -> None:
         interactive=True,
         compact=True,
         compact_scale=_CONTROLLER_SCALE_PERCENT,
+        host_display_settings=game_state.host_display_settings,
     )
 
     _render_question_controls_panel(game_state)
@@ -118,7 +155,13 @@ def _render_controller(game_state: GameState) -> None:
     with revert_column:
         if st.button(
             "Revert",
-            disabled=not game_state.score_history,
+            disabled=(
+                not game_state.score_history
+                or (
+                    game_state.is_premia_question
+                    and not game_state.premia_resolved
+                )
+            ),
             key="vabanque-revert-score",
             use_container_width=True,
         ):
@@ -148,10 +191,9 @@ def _render_controller(game_state: GameState) -> None:
             _run_command("FINISH_GAME", {}, "Game finished.")
             st.rerun()
 
-    _render_screen_links(game_state)
-    _render_display_controls(game_state)
     st.subheader(f"Round {game_state.current_round}")
-    _render_animation_font_controls(game_state)
+    _render_beginning_game_panel(game_state)
+    _render_premia_info_panel(game_state)
 
 
 def _render_animation_font_controls(game_state: GameState) -> None:
@@ -188,28 +230,34 @@ def _render_animation_font_controls(game_state: GameState) -> None:
             game_state.animation_font_settings.selected_question,
         ),
     )
+    for setting, _, value in settings:
+        widget_key = f"vabanque-animation-font-{setting}"
+        _sync_slider_value(widget_key, value)
+
     for row_start in range(0, len(settings), 3):
         columns = st.columns(3)
         for column, (setting, label, value) in zip(
             columns,
             settings[row_start : row_start + 3],
         ):
+            minimum, maximum = animation_font_size_bounds(setting)
             widget_key = f"vabanque-animation-font-{setting}"
-            if st.session_state.get(widget_key) != value:
-                st.session_state[widget_key] = value
             with column:
                 st.slider(
                     label,
-                    min_value=ANIMATION_FONT_SCALE_MIN,
-                    max_value=ANIMATION_FONT_SCALE_MAX,
-                    step=ANIMATION_FONT_SCALE_STEP,
-                    format="%d%%",
+                    min_value=minimum,
+                    max_value=maximum,
+                    step=ANIMATION_FONT_SIZE_STEP_PX,
+                    format="%d px",
+                    help=(
+                        f"Approximate size at a "
+                        f"{ANIMATION_FONT_SIZE_REFERENCE_WIDTH_PX}px-wide "
+                        "display; it scales responsively on other widths."
+                    ),
                     key=widget_key,
                     on_change=_save_animation_font_setting,
                     args=(setting, widget_key),
                 )
-
-
 def _save_animation_font_setting(setting: str, widget_key: str) -> None:
     _run_command(
         "SET_ANIMATION_FONT_SETTING",
@@ -221,6 +269,86 @@ def _save_animation_font_setting(setting: str, widget_key: str) -> None:
     )
 
 
+def _render_host_display_controls(game_state: GameState) -> None:
+    st.subheader("Host panel display sizes")
+    settings = (
+        (
+            "question_cell_height_px",
+            "Green question cell height",
+            game_state.host_display_settings.question_cell_height_px,
+        ),
+        (
+            "category_cell_height_px",
+            "Category cell height",
+            game_state.host_display_settings.category_cell_height_px,
+        ),
+        (
+            "question_value_font_size_px",
+            "Question value size",
+            game_state.host_display_settings.question_value_font_size_px,
+        ),
+        (
+            "category_font_size_px",
+            "Category name size",
+            game_state.host_display_settings.category_font_size_px,
+        ),
+        (
+            "controller_text_font_size_px",
+            "Question, answer, information & buzzer text",
+            game_state.host_display_settings.controller_text_font_size_px,
+        ),
+    )
+    for row_start in range(0, len(settings), 2):
+        columns = st.columns(2)
+        for column, (setting, label, value) in zip(
+            columns,
+            settings[row_start : row_start + 2],
+        ):
+            minimum, maximum = host_display_size_bounds(setting)
+            widget_key = f"vabanque-host-display-{setting}"
+            _sync_slider_value(widget_key, value)
+            with column:
+                st.slider(
+                    label,
+                    min_value=minimum,
+                    max_value=maximum,
+                    step=HOST_DISPLAY_SIZE_STEP_PX,
+                    format="%d px",
+                    help="Set the size in CSS pixels in the host panel.",
+                    key=widget_key,
+                    on_change=_save_host_display_setting,
+                    args=(setting, widget_key),
+                )
+    if st.button(
+        "Save all display sizes as defaults",
+        key="vabanque-save-display-defaults",
+        use_container_width=True,
+    ):
+        receipt = _run_command(
+            "SAVE_DISPLAY_DEFAULTS",
+            {},
+            "Display settings saved as defaults.",
+        )
+        if receipt is not None:
+            st.success("Display settings saved as defaults.")
+
+
+def _sync_slider_value(widget_key: str, value: int) -> None:
+    """Align Streamlit's cached widget value with the API-backed game state."""
+    st.session_state[widget_key] = value
+
+
+def _save_host_display_setting(setting: str, widget_key: str) -> None:
+    _run_command(
+        "SET_HOST_DISPLAY_SETTING",
+        {
+            "setting": setting,
+            "value": st.session_state[widget_key],
+        },
+        "Host panel display size updated.",
+    )
+
+
 def _render_host_button_styles() -> None:
     button_wrappers = (
         ".st-key-vabanque-start-game-form",
@@ -228,12 +356,11 @@ def _render_host_button_styles() -> None:
         ".st-key-vabanque-finished-start-new-game",
         ".st-key-vabanque-question-controls-panel",
         ".st-key-vabanque-start-animation",
+        ".st-key-vabanque-save-animation-font-defaults",
         ".st-key-vabanque-finish-game",
         ".st-key-vabanque-reset-game",
         ".st-key-vabanque-revert-score",
         ".st-key-vabanque-score-history",
-        ".st-key-vabanque-fullscreen-question",
-        ".st-key-vabanque-fullscreen-scoreboard",
         *(
             selector
             for index in range(len(PLAYERS))
@@ -282,19 +409,40 @@ def _render_host_button_styles() -> None:
 
 
 def _render_question_controls_panel(game_state: GameState) -> None:
+    controller_text_font_size_px = (
+        game_state.host_display_settings.controller_text_font_size_px
+    )
+    controller_text_box_height_px = max(
+        _CONTROLLER_TEXT_AREA_MIN_HEIGHT_PX,
+        round(controller_text_font_size_px * 1.2)
+        + _CONTROLLER_TEXT_AREA_FONT_PADDING_PX,
+    )
     has_question = game_state.selected_question_id is not None
+    is_premia = game_state.is_premia_question
     can_open_buzzers = (
         has_question
+        and not is_premia
         and game_state.phase == "reading"
         and game_state.question_revealed
+    )
+    can_start_premia_time = (
+        is_premia
+        and game_state.phase == "reading"
+        and game_state.question_revealed
+        and game_state.premia_player_index is not None
+        and game_state.premia_wager is not None
     )
     if (
         game_state.phase == "answering"
         and game_state.buzzed_player_index is None
     ):
         raise RuntimeError("The answering phase has no buzzer team.")
-    can_mark_correct = has_question and game_state.phase == "answering"
-    can_offer_chance = has_question and (
+    can_mark_correct = (
+        has_question
+        and not is_premia
+        and game_state.phase == "answering"
+    )
+    can_offer_chance = not is_premia and has_question and (
         (
             game_state.phase == "answering"
             and game_state.buzzer_state == "LOCKED"
@@ -311,14 +459,34 @@ def _render_question_controls_panel(game_state: GameState) -> None:
         )
     )
     can_close_question = (
-        has_question and game_state.phase == "awaiting_host"
+        has_question
+        and game_state.phase == "awaiting_host"
+        and (not is_premia or game_state.premia_resolved)
     )
     close_label = (
         "Next question"
         if game_state.last_answer_result == "no_answer"
         else "Close question"
     )
-    if game_state.buzzer_state == "OPEN":
+    if is_premia:
+        if game_state.phase == "answering":
+            if game_state.premia_player_index is None:
+                raise RuntimeError("The Premia timer has no selected player.")
+            information = (
+                f"{game_state.teams[game_state.premia_player_index].name} "
+                "has the Premia question."
+            )
+        elif game_state.phase == "awaiting_host":
+            information = (
+                "Premia wager resolved."
+                if game_state.premia_resolved
+                else "Premia time expired. Award or deduct the wager."
+            )
+        elif game_state.question_revealed:
+            information = "Premia question ready."
+        else:
+            information = "PREMIA! Select a player and set the wager."
+    elif game_state.buzzer_state == "OPEN":
         information = "Buzzer Open"
     elif game_state.last_answer_result == "no_answer":
         information = "No player volunteered"
@@ -341,46 +509,70 @@ def _render_question_controls_panel(game_state: GameState) -> None:
         information = ""
 
     st.markdown(
-        """
+        f"""
         <style>
-        .st-key-vabanque-question-controls-panel textarea {
+        .st-key-vabanque-question-controls-panel textarea {{
             background: #123bba !important;
             border-color: #07102e !important;
             color: #ffffff !important;
             -webkit-text-fill-color: #ffffff !important;
+            font-size: {game_state.host_display_settings.controller_text_font_size_px}px !important;
             font-weight: 900 !important;
             opacity: 1 !important;
-        }
-        .st-key-vabanque-question-controls-panel [data-testid="stWidgetLabel"] p {
+        }}
+        .st-key-vabanque-question-controls-panel [data-testid="stWidgetLabel"] p {{
             color: #ffffff !important;
+            font-size: {controller_text_font_size_px}px !important;
+            line-height: 1.2 !important;
             font-weight: 900 !important;
-        }
+        }}
         .st-key-vabanque-question-controls-panel button,
-        .st-key-vabanque-question-controls-panel button p {
+        .st-key-vabanque-question-controls-panel button p {{
             font-weight: 900 !important;
-        }
+        }}
         </style>
         """,
         unsafe_allow_html=True,
     )
     with st.container(key="vabanque-question-controls-panel"):
-        question_row = st.columns(2, gap="small")
-        with question_row[0]:
+        left_column, right_column = st.columns(2, gap="small")
+        with left_column:
             _render_controller_text_area(
                 "Question to be read",
                 value=(
                     game_state.question_text
                     if has_question
+                    and (not is_premia or game_state.question_revealed)
                     else ""
                 ),
                 key="vabanque-question-to-read",
-                height=120,
+                height=controller_text_box_height_px,
             )
-        with question_row[1]:
+            _render_controller_text_area(
+                "Answer",
+                value=(
+                    game_state.answer_text
+                    if has_question
+                    and (not is_premia or game_state.question_revealed)
+                    else ""
+                ),
+                key="vabanque-answer",
+                height=controller_text_box_height_px,
+            )
+            _render_controller_text_area(
+                "Information",
+                value=information,
+                key="vabanque-question-information",
+                height=controller_text_box_height_px,
+            )
             timer_label = (
                 "Time to answer"
                 if game_state.phase == "answering"
-                else "Time to buzzer"
+                else (
+                    "Premia question time"
+                    if is_premia
+                    else "Time to buzzer"
+                )
             )
             countdown_deadline = (
                 game_state.sound_at
@@ -390,69 +582,63 @@ def _render_question_controls_panel(game_state: GameState) -> None:
             components.render_phase_timer(
                 timer_label,
                 countdown_deadline,
+                font_size_px=controller_text_font_size_px,
+                box_height_px=controller_text_box_height_px,
             )
 
-        answer_row = st.columns(2, gap="small")
-        with answer_row[0]:
-            _render_controller_text_area(
-                "Answer",
-                value=(
-                    game_state.answer_text
-                    if has_question
-                    else ""
-                ),
-                key="vabanque-answer",
-                height=120,
-            )
-        with answer_row[1]:
-            if st.button(
-                "Correct Answer",
-                type="primary",
-                disabled=not can_mark_correct,
-                use_container_width=True,
-                key="vabanque-answer-correct",
-            ):
-                _run_command(
-                    "MARK_ANSWER_CORRECT",
-                    {},
-                    "Correct answer confirmed.",
-                )
-                st.rerun()
+        with right_column:
+            if is_premia:
+                if st.button(
+                    "Start Premia question time",
+                    type="primary",
+                    disabled=not can_start_premia_time,
+                    use_container_width=True,
+                    key="vabanque-start-premia-time",
+                ):
+                    _run_command(
+                        "START_PREMIA_TIME",
+                        {},
+                        "Premia question time started.",
+                    )
+                    st.rerun()
+            else:
+                if st.button(
+                    "Open buzzer",
+                    type="primary",
+                    disabled=not can_open_buzzers,
+                    use_container_width=True,
+                    key="vabanque-open-buzzers",
+                ):
+                    _run_command("OPEN_BUZZERS", {}, "Buzzers opened.")
+                    st.rerun()
 
-        buzzer_row = st.columns(2, gap="small")
-        with buzzer_row[0]:
-            if st.button(
-                "Open buzzer",
-                type="primary",
-                disabled=not can_open_buzzers,
-                use_container_width=True,
-                key="vabanque-open-buzzers",
-            ):
-                _run_command("OPEN_BUZZERS", {}, "Buzzers opened.")
-                st.rerun()
-        with buzzer_row[1]:
-            if st.button(
-                "Chance for remaining Players",
-                disabled=not can_offer_chance,
-                use_container_width=True,
-                key="vabanque-chance-remaining",
-            ):
-                _run_command(
-                    "CHANCE_REMAINING",
-                    {},
-                    "Another buzz window opened.",
-                )
-                st.rerun()
+                if st.button(
+                    "Chance for remaining Players",
+                    disabled=not can_offer_chance,
+                    use_container_width=True,
+                    key="vabanque-chance-remaining",
+                ):
+                    _run_command(
+                        "CHANCE_REMAINING",
+                        {},
+                        "Another buzz window opened.",
+                    )
+                    st.rerun()
 
-        finish_row = st.columns(2, gap="small")
-        with finish_row[0]:
-            _render_controller_text_area(
-                "Information",
-                value=information,
-                key="vabanque-question-information",
-                height=80,
-            )
-        with finish_row[1]:
+                if st.button(
+                    "Correct Answer",
+                    type="primary",
+                    disabled=not can_mark_correct,
+                    use_container_width=True,
+                    key="vabanque-answer-correct",
+                ):
+                    _run_command(
+                        "MARK_ANSWER_CORRECT",
+                        {},
+                        "Correct answer confirmed.",
+                    )
+                    st.rerun()
+
             if st.button(
                 close_label,
                 type=(
@@ -466,6 +652,171 @@ def _render_question_controls_panel(game_state: GameState) -> None:
             ):
                 _run_command("CLOSE_QUESTION", {}, "Question closed.")
                 st.rerun()
+            if is_premia and not game_state.premia_resolved:
+                _render_premia_controls(game_state)
+
+
+def _render_premia_controls(game_state: GameState) -> None:
+    question_id = game_state.selected_question_id
+    if question_id is None:
+        raise RuntimeError("Premia controls require a selected question.")
+    if (
+        st.session_state.get(_PREMIA_WIDGET_QUESTION_KEY) != question_id
+        or game_state.premia_player_index is None
+    ):
+        st.session_state[_PREMIA_WIDGET_QUESTION_KEY] = question_id
+        st.session_state[_PREMIA_WAGER_WIDGET_KEY] = (
+            game_state.premia_wager or 0
+        )
+    elif game_state.premia_wager is not None:
+        st.session_state[_PREMIA_WAGER_WIDGET_KEY] = game_state.premia_wager
+
+    player_columns = st.columns(3, gap="small")
+    for index, (column, team) in enumerate(
+        zip(player_columns, game_state.teams)
+    ):
+        with column:
+            if st.button(
+                team.name,
+                type=(
+                    "primary"
+                    if game_state.premia_player_index == index
+                    else "secondary"
+                ),
+                disabled=game_state.question_revealed,
+                use_container_width=True,
+                key=f"vabanque-premia-player-{index}",
+            ):
+                st.session_state[_PREMIA_WAGER_WIDGET_KEY] = 0
+                _run_command(
+                    "SELECT_PREMIA_PLAYER",
+                    {"player_index": index},
+                    f"{team.name} selected for Premia.",
+                )
+                st.rerun()
+
+    player_selected = game_state.premia_player_index is not None
+    maximum_wager = (
+        premia_wager_limit(game_state)
+        if player_selected
+        else 1
+    )
+    wager_column, all_in_column = st.columns([2, 1], gap="small")
+    with wager_column:
+        st.number_input(
+            "Award / deduct points",
+            min_value=0,
+            max_value=maximum_wager,
+            step=100,
+            key=_PREMIA_WAGER_WIDGET_KEY,
+            disabled=not player_selected or game_state.question_revealed,
+            on_change=(
+                _commit_premia_wager
+                if player_selected
+                else None
+            ),
+        )
+    wager_value = st.session_state.get(_PREMIA_WAGER_WIDGET_KEY)
+    wager_is_valid = (
+        isinstance(wager_value, int)
+        and not isinstance(wager_value, bool)
+        and 1 <= wager_value <= maximum_wager
+        and game_state.premia_wager == wager_value
+    )
+    with all_in_column:
+        player_score = (
+            game_state.teams[game_state.premia_player_index].score
+            if player_selected
+            else 0
+        )
+        minimum_wager = 500 if game_state.current_round == 1 else 1000
+        all_in_label = (
+            "UBER VA BANQUE"
+            if player_selected and player_score < minimum_wager
+            else "VA BANQUE!"
+        )
+        st.button(
+            all_in_label,
+            type="primary",
+            disabled=not player_selected or game_state.question_revealed,
+            use_container_width=True,
+            key="vabanque-premia-all-in",
+            on_click=_set_premia_all_in,
+        )
+
+    if player_selected:
+        st.caption(
+            f"Wager must be between 1 and {maximum_wager:,} points. "
+            "A loss may take the player's score below zero."
+        )
+
+    if not game_state.question_revealed:
+        if st.button(
+            "Display Premia Question",
+            type="primary",
+            disabled=not player_selected or not wager_is_valid,
+            use_container_width=True,
+            key="vabanque-display-premia-question",
+        ):
+            _run_command(
+                "DISPLAY_PREMIA_QUESTION",
+                {},
+                "Premia question displayed.",
+            )
+            st.rerun()
+
+    if (
+        game_state.phase in {"answering", "awaiting_host"}
+        and game_state.premia_wager is not None
+    ):
+        award_column, deduct_column = st.columns(2, gap="small")
+        with award_column:
+            if st.button(
+                f"Award {game_state.premia_wager:,}",
+                type="primary",
+                use_container_width=True,
+                key="vabanque-premia-award",
+            ):
+                _run_command(
+                    "RESOLVE_PREMIA",
+                    {"result": "award"},
+                    f"Awarded {game_state.premia_wager:,} Premia points.",
+                )
+                st.rerun()
+        with deduct_column:
+            if st.button(
+                f"Deduct {game_state.premia_wager:,}",
+                use_container_width=True,
+                key="vabanque-premia-deduct",
+            ):
+                _run_command(
+                    "RESOLVE_PREMIA",
+                    {"result": "deduct"},
+                    f"Deducted {game_state.premia_wager:,} Premia points.",
+                )
+                st.rerun()
+
+
+def _commit_premia_wager() -> None:
+    wager = st.session_state.get(_PREMIA_WAGER_WIDGET_KEY, 0)
+    if isinstance(wager, int) and not isinstance(wager, bool) and wager > 0:
+        _run_command(
+            "SET_PREMIA_WAGER",
+            {"wager": wager},
+            f"Premia wager set to {wager:,} points.",
+        )
+
+
+def _set_premia_all_in() -> None:
+    receipt = _run_command(
+        "SET_PREMIA_WAGER",
+        {"all_in": True},
+        "VA BANQUE wager set.",
+    )
+    if receipt is not None and receipt.state.premia_wager is not None:
+        st.session_state[_PREMIA_WAGER_WIDGET_KEY] = (
+            receipt.state.premia_wager
+        )
 
 
 def _render_controller_text_area(
@@ -552,7 +903,8 @@ def _render_saved_category_selection(
     ]
 
 
-def _render_game_setup() -> None:
+def _render_game_setup(game_state: GameState) -> None:
+    _render_premia_probability_controls(game_state)
     selected_categories = _render_saved_category_selection()
     if selected_categories is None:
         return
@@ -577,6 +929,13 @@ def _render_game_setup() -> None:
             type="primary",
             key="vabanque-start-quiz",
         ):
+            premia_weights = _current_premia_row_weights()
+            if not _premia_weights_total_one(premia_weights):
+                st.error(
+                    "Validate the Premia probabilities so their total is 100% "
+                    "before starting the quiz."
+                )
+                return
             receipt = _run_command(
                 "START_GAME",
                 {
@@ -584,6 +943,7 @@ def _render_game_setup() -> None:
                         name.strip() for name in name_inputs
                     ],
                     "quiz_categories": selected_categories,
+                    "premia_row_weights": list(premia_weights),
                 },
                 "Game started.",
             )
@@ -593,6 +953,150 @@ def _render_game_setup() -> None:
                     None,
                 )
                 st.rerun()
+
+
+def _premia_slider_key(index: int) -> str:
+    return f"vabanque-premia-row-slider-{index}"
+
+
+def _premia_input_key(index: int) -> str:
+    return f"vabanque-premia-row-input-{index}"
+
+
+def _current_premia_row_weights() -> tuple[float, float, float, float, float]:
+    return (
+        float(st.session_state[_premia_slider_key(0)]),
+        float(st.session_state[_premia_slider_key(1)]),
+        float(st.session_state[_premia_slider_key(2)]),
+        float(st.session_state[_premia_slider_key(3)]),
+        float(st.session_state[_premia_slider_key(4)]),
+    )
+
+
+def _premia_weights_total_one(
+    weights: tuple[float, float, float, float, float],
+) -> bool:
+    return math.isclose(sum(weights), 1.0, rel_tol=0.0, abs_tol=1e-6)
+
+
+def _rebalance_premia_row_weights(
+    weights: tuple[float, float, float, float, float],
+) -> tuple[float, float, float, float, float]:
+    adjusted = [round(weight, 4) for weight in weights]
+    total = sum(adjusted)
+    if total > 1:
+        excess = round(total - 1, 4)
+        for index in sorted(
+            range(len(adjusted)),
+            key=lambda row_index: adjusted[row_index],
+            reverse=True,
+        ):
+            reduction = min(adjusted[index], excess)
+            adjusted[index] = round(adjusted[index] - reduction, 4)
+            excess = round(excess - reduction, 4)
+            if excess <= 0:
+                break
+    elif total < 1:
+        addition = (1 - total) / 2
+        adjusted[2] = round(adjusted[2] + addition, 4)
+        adjusted[3] = round(adjusted[3] + addition, 4)
+        remainder = round(1 - sum(adjusted), 4)
+        adjusted[3] = round(adjusted[3] + remainder, 4)
+    return (
+        adjusted[0],
+        adjusted[1],
+        adjusted[2],
+        adjusted[3],
+        adjusted[4],
+    )
+
+
+def _sync_premia_weight(index: int, source: str) -> None:
+    source_key = (
+        _premia_slider_key(index)
+        if source == "slider"
+        else _premia_input_key(index)
+    )
+    target_key = (
+        _premia_input_key(index)
+        if source == "slider"
+        else _premia_slider_key(index)
+    )
+    st.session_state[target_key] = st.session_state[source_key]
+    st.session_state["vabanque-premia-validation-message"] = None
+
+
+def _validate_premia_probability_inputs() -> None:
+    adjusted = _rebalance_premia_row_weights(
+        _current_premia_row_weights()
+    )
+    for index, value in enumerate(adjusted):
+        st.session_state[_premia_slider_key(index)] = value
+        st.session_state[_premia_input_key(index)] = value
+    st.session_state["vabanque-premia-validation-message"] = (
+        "Premia probabilities now total 100%."
+    )
+
+
+def _render_premia_probability_controls(game_state: GameState) -> None:
+    for index, weight in enumerate(game_state.premia_row_weights):
+        slider_key = _premia_slider_key(index)
+        input_key = _premia_input_key(index)
+        if slider_key not in st.session_state:
+            st.session_state[slider_key] = weight
+        if input_key not in st.session_state:
+            st.session_state[input_key] = weight
+
+    with st.sidebar:
+        with st.container():
+            st.markdown("#### PREMIA question probabilities")
+            st.caption(
+                "Enter proportions from 0 to 1 (for example, 0.45 = 45%). "
+                "Validate before starting; any correction is shown in both controls."
+            )
+            for index in range(len(PREMIA_ROW_DEFAULT_WEIGHTS)):
+                slider_column, input_column = st.columns([4, 1])
+                with slider_column:
+                    st.slider(
+                        f"Question {index + 1}/5",
+                        min_value=0.0,
+                        max_value=1.0,
+                        step=0.0001,
+                        format="%.4f",
+                        key=_premia_slider_key(index),
+                        on_change=_sync_premia_weight,
+                        args=(index, "slider"),
+                    )
+                with input_column:
+                    st.number_input(
+                        "Weight",
+                        min_value=0.0,
+                        max_value=1.0,
+                        step=0.0001,
+                        format="%.4f",
+                        label_visibility="collapsed",
+                        key=_premia_input_key(index),
+                        on_change=_sync_premia_weight,
+                        args=(index, "input"),
+                    )
+
+            weights = _current_premia_row_weights()
+            if _premia_weights_total_one(weights):
+                st.caption("Total: 100%")
+            else:
+                st.warning(f"Current total: {sum(weights):.1%}")
+            st.button(
+                "Validate probabilities",
+                key="vabanque-validate-premia-probabilities",
+                use_container_width=True,
+                on_click=_validate_premia_probability_inputs,
+            )
+            validation_message = st.session_state.pop(
+                "vabanque-premia-validation-message",
+                None,
+            )
+            if validation_message:
+                st.success(validation_message)
 
 
 def _render_next_round_setup(game_state: GameState) -> None:
@@ -621,136 +1125,102 @@ def _render_next_round_setup(game_state: GameState) -> None:
             st.rerun()
 
 
-def _render_screen_links(game_state: GameState) -> None:
-    question_url = escape(
-        f"{api_client.DISPLAY_BASE_URL}/display/question",
+def _render_beginning_game_panel(game_state: GameState) -> None:
+    animation_url = escape(
+        f"{api_client.DISPLAY_BASE_URL}/display/animation",
         quote=True,
     )
     scoreboard_url = escape(
         f"{api_client.DISPLAY_BASE_URL}/display/scoreboard",
         quote=True,
     )
-    animation_url = escape(
-        f"{api_client.DISPLAY_BASE_URL}/display/animation",
-        quote=True,
-    )
-    st.markdown(
-        """
-        <style>
-        .vabanque-display-link {
-            width: 100%;
-            min-height: 3rem;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 0.65rem 1rem;
-            border: 1px solid #123bba;
-            border-radius: 0.4rem;
-            background: #123bba;
-            color: #ffffff !important;
-            font-weight: 700;
-            text-decoration: none !important;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
-    if game_state.status == "active":
-        (
-            question_column,
-            animation_display_column,
-            animation_column,
-            scoreboard_column,
-        ) = st.columns(
-            4,
-            gap="small",
+    with st.expander("Beginning the Game", expanded=False):
+        st.markdown(
+            """
+            <style>
+            .vabanque-display-link {
+                width: 100%;
+                min-height: 3rem;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                padding: 0.65rem 1rem;
+                border: 1px solid #123bba;
+                border-radius: 0.4rem;
+                background: #123bba;
+                color: #ffffff !important;
+                font-weight: 700;
+                text-decoration: none !important;
+            }
+            </style>
+            """,
+            unsafe_allow_html=True,
         )
+        if game_state.status == "active":
+            question_column, animation_column, scoreboard_column = st.columns(
+                3,
+                gap="small",
+            )
+            with question_column:
+                st.markdown(
+                    f'<a class="vabanque-display-link" href="{animation_url}" '
+                    'target="_blank" rel="noopener">Open Question Display</a>',
+                    unsafe_allow_html=True,
+                )
+            with animation_column:
+                if st.button(
+                    "Start Opening Animation",
+                    disabled=(
+                        game_state.selected_question_id is not None
+                        or game_state.board_animation_id is not None
+                    ),
+                    key="vabanque-start-animation",
+                    use_container_width=True,
+                ):
+                    _run_command(
+                        "START_BOARD_ANIMATION",
+                        {},
+                        "Vabanque animation display started.",
+                    )
+                    st.rerun()
+            with scoreboard_column:
+                st.markdown(
+                    f'<a class="vabanque-display-link" href="{scoreboard_url}" '
+                    'target="_blank" rel="noopener">Open Scoreboard Display</a>',
+                    unsafe_allow_html=True,
+                )
+            _render_animation_font_controls(game_state)
+            _render_host_display_controls(game_state)
+            return
+
+        question_column, scoreboard_column = st.columns(2, gap="small")
         with question_column:
             st.markdown(
-                f'<a class="vabanque-display-link" href="{question_url}" '
+                f'<a class="vabanque-display-link" href="{animation_url}" '
                 'target="_blank" rel="noopener">Open Question Display</a>',
                 unsafe_allow_html=True,
             )
-        with animation_display_column:
-            st.markdown(
-                f'<a class="vabanque-display-link" href="{animation_url}" '
-                'target="_blank" rel="noopener">Open Animation Display</a>',
-                unsafe_allow_html=True,
-            )
-        with animation_column:
-            if st.button(
-                "Start animation",
-                disabled=(
-                    game_state.selected_question_id is not None
-                    or game_state.board_animation_id is not None
-                ),
-                key="vabanque-start-animation",
-                use_container_width=True,
-            ):
-                _run_command(
-                    "START_BOARD_ANIMATION",
-                    {},
-                    "Vabanque animation display started.",
-                )
-                st.rerun()
         with scoreboard_column:
             st.markdown(
                 f'<a class="vabanque-display-link" href="{scoreboard_url}" '
                 'target="_blank" rel="noopener">Open Scoreboard Display</a>',
                 unsafe_allow_html=True,
             )
-        return
 
-    question_column, scoreboard_column = st.columns(2, gap="small")
-    with question_column:
-        st.markdown(
-            f'<a class="vabanque-display-link" href="{question_url}" '
-            'target="_blank" rel="noopener">Open Question Display</a>',
-            unsafe_allow_html=True,
+
+def _render_premia_info_panel(game_state: GameState) -> None:
+    with st.expander("PREMIA - INFO", expanded=False):
+        if game_state.premia_question_id is None:
+            st.caption("There is no Premia cell in this round.")
+            return
+        question = question_for_game_state(
+            game_state,
+            game_state.premia_question_id,
         )
-    with scoreboard_column:
-        st.markdown(
-            f'<a class="vabanque-display-link" href="{scoreboard_url}" '
-            'target="_blank" rel="noopener">Open Scoreboard Display</a>',
-            unsafe_allow_html=True,
+        st.write(
+            f"Round {question.round_number}: {question.category} — "
+            f"{question.label} ({question.points:,} points)"
         )
-
-
-def _render_display_controls(game_state: GameState) -> None:
-    columns = st.columns(2)
-    modes = (
-        (
-            "question",
-            game_state.question_display_full_screen,
-            "Question Display",
-        ),
-        (
-            "scoreboard",
-            game_state.scoreboard_display_full_screen,
-            "Scoreboard Display",
-        ),
-    )
-    for column, (display, full_screen, label) in zip(columns, modes):
-        with column:
-            button_label = (
-                f"Exit {label} Full Screen"
-                if full_screen
-                else f"Enter {label} Full Screen"
-            )
-            if st.button(
-                button_label,
-                key=f"vabanque-fullscreen-{display}",
-                use_container_width=True,
-            ):
-                _run_command(
-                    "SET_DISPLAY_MODE",
-                    {
-                        "display": display,
-                        "full_screen": not full_screen,
-                    },
-                    f"{label} display mode updated.",
-                )
-                st.rerun()
 
 
 def _render_score_controls(game_state: GameState) -> None:
@@ -838,8 +1308,19 @@ def _render_score_controls(game_state: GameState) -> None:
             if game_state.selected_question_id is not None
             else None
         )
+        is_premia_question = game_state.is_premia_question
         question_points = (
-            selected_question.points if selected_question is not None else 100
+            (
+                game_state.premia_wager
+                if is_premia_question and game_state.premia_wager is not None
+                else 0
+            )
+            if is_premia_question
+            else (
+                selected_question.points
+                if selected_question is not None
+                else 100
+            )
         )
         points_key = "vabanque-score-adjustment"
         if st.session_state.get(points_key) != question_points:
@@ -860,6 +1341,7 @@ def _render_score_controls(game_state: GameState) -> None:
                     if st.button(
                         "Award",
                         key=f"vabanque-award-{index}",
+                        disabled=is_premia_question,
                         use_container_width=True,
                     ):
                         payload = (
@@ -887,6 +1369,7 @@ def _render_score_controls(game_state: GameState) -> None:
                     if st.button(
                         "Deduct",
                         key=f"vabanque-deduct-{index}",
+                        disabled=is_premia_question,
                         use_container_width=True,
                     ):
                         payload = (
@@ -915,6 +1398,7 @@ def _render_score_controls(game_state: GameState) -> None:
                 if st.button(
                     "Done" if editing else "Edit",
                     key=f"vabanque-score-edit-{index}",
+                    disabled=is_premia_question,
                     use_container_width=True,
                 ):
                     st.session_state[edit_key] = not editing
@@ -925,6 +1409,7 @@ def _render_score_controls(game_state: GameState) -> None:
                         if st.button(
                             "+100",
                             key=f"vabanque-score-plus-{index}",
+                            disabled=is_premia_question,
                             use_container_width=True,
                         ):
                             _run_command(
@@ -937,6 +1422,7 @@ def _render_score_controls(game_state: GameState) -> None:
                         if st.button(
                             "-100",
                             key=f"vabanque-score-minus-{index}",
+                            disabled=is_premia_question,
                             use_container_width=True,
                         ):
                             _run_command(

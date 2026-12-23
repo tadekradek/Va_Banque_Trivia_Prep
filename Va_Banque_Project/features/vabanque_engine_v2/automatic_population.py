@@ -22,6 +22,7 @@ from features.vabanque_engine.saved_categories import save_category
 from features.vabanque_engine_v2.answer_types import (
     DrawnAnswerType,
     GeneratedAnswerTypeGroup,
+    GeneratedAnswerTypePool,
     draw_answer_types,
     parse_generated_answer_type_pool,
 )
@@ -33,7 +34,6 @@ from features.vabanque_engine_v2.config import (
     QUESTION_GENERATION_LOG_PATH,
     QUESTION_GENERATION_MODE,
     TYPE_ANSWER_GENERATION_LOG_PATH,
-    TYPE_ANSWER_VALIDATION_RETRY_LIMIT,
     TYPE_DATABASE_PATH,
 )
 from features.vabanque_engine_v2.data import (
@@ -107,7 +107,7 @@ def run_automatic_population(
     )
 
     set_step("Generating types of answers...")
-    groups = _generate_answer_type_groups(
+    type_pool = _generate_answer_type_groups(
         category_context,
         type_settings,
         type_prompt_history_path,
@@ -118,8 +118,10 @@ def run_automatic_population(
     saved_types = save_type_database_entry(
         category_context.domain_id,
         category_context.domain_path,
-        groups,
+        type_pool.groups,
         TYPE_DATABASE_PATH,
+        category_brief=type_pool.category_brief,
+        avoid=type_pool.avoid,
     )
     draws = draw_answer_types(saved_types.groups, QUESTION_COUNT)
 
@@ -139,9 +141,14 @@ def run_automatic_population(
         )
         prompt = build_agent_message(
             question_number,
-            generated_category=category_context.domain_path,
+            generated_category=category_context.category_name,
+            hierarchy=category_context.domain_path,
+            selected_level=category_context.hierarchy_level,
+            category_brief=saved_types.category_brief,
+            avoid=saved_types.avoid,
             perspective=draw.group_name,
             answer_type=draw.type,
+            answer_shape=draw.answer_shape,
             calibration_ladders=calibrations,
             previous_questions=previous_questions,
             previous_questions_mode=previous_questions_mode,
@@ -188,7 +195,7 @@ def run_automatic_population(
     set_step("Generating question graph and saving category...")
     graph_dot = build_question_graph_dot(flow)
     record_id = save_category(
-        flow.category,
+        flow.category_name,
         flow.level_1_hierarchy,
         flow.questions,
     )
@@ -210,55 +217,39 @@ def _generate_answer_type_groups(
     api_key: str,
     token_usage: list[dict[str, object]],
     warnings: list[str],
-) -> tuple[GeneratedAnswerTypeGroup, ...]:
+) -> GeneratedAnswerTypePool:
     base_prompt = (
-        f"Kategoria: {context.domain_path}\n"
+        f"Kategoria: {context.category_name}\n"
+        f"Hierarchia: {context.domain_path}\n"
+        f"Poziom 1: {context.level1_hierarchy}\n"
+        f"Wylosowany poziom: {context.hierarchy_level}\n"
         f"Ocena kategorii: {context.ocena}\n"
         f"Rozkład klas odpowiedzi: {context.rozklad}"
     )
-    validation_error: ValueError | None = None
-    for attempt in range(1, TYPE_ANSWER_VALIDATION_RETRY_LIMIT + 2):
-        prompt = base_prompt
-        if validation_error is not None:
-            prompt = (
-                f"{base_prompt}\n\n"
-                "Poprzednia odpowiedź nie przeszła walidacji. "
-                f"Błąd: {validation_error}\n"
-                "Wygeneruj poprawiony JSON zgodny ze schematem. "
-                "Zwróć wyłącznie JSON, bez dodatkowego tekstu."
-            )
-        response = _run_chat_request(
-            prompt=prompt,
-            settings=settings,
-            context_message=settings.context_message,
-            history_path=history_path,
-            history_title="V2 Type of Answers generator",
-            api_key=api_key,
-            token_usage=token_usage,
-            warnings=warnings,
-        )
-        try:
-            append_type_generation_log(
-                context.domain_id,
-                context.domain_path,
-                attempt,
-                response,
-                TYPE_ANSWER_GENERATION_LOG_PATH,
-            )
-        except (OSError, ValueError) as error:
-            warnings.append(
-                "The type response was generated, but its analysis could "
-                f"not be logged: {error}"
-            )
-        try:
-            return parse_generated_answer_type_pool(response).groups
-        except ValueError as error:
-            validation_error = error
-
-    raise ValueError(
-        "Answer types remained invalid after "
-        f"{TYPE_ANSWER_VALIDATION_RETRY_LIMIT} retries: {validation_error}"
+    response = _run_chat_request(
+        prompt=base_prompt,
+        settings=settings,
+        context_message=settings.context_message,
+        history_path=history_path,
+        history_title="V2 Type of Answers generator",
+        api_key=api_key,
+        token_usage=token_usage,
+        warnings=warnings,
     )
+    try:
+        append_type_generation_log(
+            context.domain_id,
+            context.domain_path,
+            1,
+            response,
+            TYPE_ANSWER_GENERATION_LOG_PATH,
+        )
+    except (OSError, ValueError) as error:
+        warnings.append(
+            "The type response was generated, but its analysis could "
+            f"not be logged: {error}"
+        )
+    return parse_generated_answer_type_pool(response)
 
 
 def _run_chat_request(
@@ -290,6 +281,7 @@ def _run_chat_request(
         thinking_enabled=settings.thinking_enabled,
     )
     usage: dict[str, object] = {
+        "model": settings.model,
         **response_statistics(response),
         "output_token_limit": settings.max_output_tokens,
     }

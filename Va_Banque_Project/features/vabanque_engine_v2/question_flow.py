@@ -22,6 +22,10 @@ class QuestionFlow:
     draws: tuple[DrawnAnswerType, ...]
     questions: tuple[GeneratedQuestion, ...]
 
+    @property
+    def category_name(self) -> str:
+        return self.category.rsplit(">", 1)[-1].strip()
+
 
 def build_question_graph_dot(flow: QuestionFlow) -> str:
     if not flow.category.strip() or not flow.level_1_hierarchy.strip():

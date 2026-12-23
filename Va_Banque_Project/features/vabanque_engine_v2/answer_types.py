@@ -29,6 +29,7 @@ class GeneratedAnswerType:
     type: str
     form: str
     selection_probability: int
+    answer_shape: str = ""
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,8 @@ class GeneratedAnswerTypeGroup:
 @dataclass(frozen=True)
 class GeneratedAnswerTypePool:
     groups: tuple[GeneratedAnswerTypeGroup, ...]
+    category_brief: str = ""
+    avoid: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -48,10 +51,13 @@ class DrawnAnswerType:
     group_name: str
     type: str
     form: str
+    answer_shape: str = ""
 
 
 def parse_generated_answer_type_pool(
     content: str,
+    *,
+    require_context_fields: bool = True,
 ) -> GeneratedAnswerTypePool:
     try:
         payload = json.loads(content)
@@ -66,6 +72,36 @@ def parse_generated_answer_type_pool(
     raw_groups = payload.get("groups")
     if not isinstance(raw_groups, list) or not raw_groups:
         raise ValueError("The response must contain a non-empty groups list.")
+
+    raw_category_brief = payload.get("category_brief")
+    if not require_context_fields and raw_category_brief in (None, ""):
+        category_brief = ""
+    elif (
+        not isinstance(raw_category_brief, str)
+        or not raw_category_brief.strip()
+    ):
+        raise ValueError(
+            "The response must include a non-empty category_brief."
+        )
+    else:
+        category_brief = raw_category_brief.strip()
+
+    raw_avoid = payload.get("avoid")
+    if not require_context_fields and raw_avoid in (None, []):
+        avoid: tuple[str, ...] = ()
+    else:
+        if not isinstance(raw_avoid, list):
+            raise ValueError("The response must include an avoid list.")
+        if require_context_fields and not 2 <= len(raw_avoid) <= 4:
+            raise ValueError("The avoid list must contain 2 to 4 items.")
+        if not require_context_fields and len(raw_avoid) > 4:
+            raise ValueError("The avoid list cannot contain more than 4 items.")
+        if any(
+            not isinstance(item, str) or not item.strip()
+            for item in raw_avoid
+        ):
+            raise ValueError("Each avoid item must be a non-empty string.")
+        avoid = tuple(item.strip() for item in raw_avoid)
 
     groups: list[GeneratedAnswerTypeGroup] = []
     seen_group_names: set[str] = set()
@@ -120,6 +156,22 @@ def parse_generated_answer_type_pool(
                     f"Type {type_name!r} in group {group_name!r} must use "
                     "one of the 15 recognized answer forms."
                 )
+            raw_answer_shape = raw_type.get("answer_shape")
+            if (
+                not require_context_fields
+                and raw_answer_shape in (None, "")
+            ):
+                answer_shape = ""
+            elif (
+                not isinstance(raw_answer_shape, str)
+                or not raw_answer_shape.strip()
+            ):
+                raise ValueError(
+                    f"Type {type_name!r} in group {group_name!r} must have "
+                    "a non-empty answer_shape."
+                )
+            else:
+                answer_shape = raw_answer_shape.strip()
             _validate_probability(
                 type_weight,
                 f"Type {type_name!r} selection_probability",
@@ -129,6 +181,7 @@ def parse_generated_answer_type_pool(
                     type=type_name,
                     form=form,
                     selection_probability=type_weight,
+                    answer_shape=answer_shape,
                 )
             )
 
@@ -147,7 +200,11 @@ def parse_generated_answer_type_pool(
     if sum(group.selection_probability for group in groups) != 100:
         raise ValueError("Group selection probabilities must sum to 100.")
 
-    return GeneratedAnswerTypePool(groups=tuple(groups))
+    return GeneratedAnswerTypePool(
+        groups=tuple(groups),
+        category_brief=category_brief,
+        avoid=avoid,
+    )
 
 
 def draw_answer_types(
@@ -179,6 +236,7 @@ def draw_answer_types(
                 group_name=group.group_name,
                 type=answer_type.type,
                 form=answer_type.form,
+                answer_shape=answer_type.answer_shape,
             )
         )
     return tuple(draws)
@@ -186,10 +244,15 @@ def draw_answer_types(
 
 def serialize_answer_type_groups(
     groups: tuple[GeneratedAnswerTypeGroup, ...],
+    *,
+    category_brief: str = "",
+    avoid: tuple[str, ...] = (),
 ) -> str:
     return json.dumps(
         {
             "analysis": "",
+            "category_brief": category_brief,
+            "avoid": list(avoid),
             "groups": [
                 {
                     "group_name": group.group_name,
@@ -198,6 +261,7 @@ def serialize_answer_type_groups(
                         {
                             "type": answer_type.type,
                             "form": answer_type.form,
+                            "answer_shape": answer_type.answer_shape,
                             "selection_probability": (
                                 answer_type.selection_probability
                             ),

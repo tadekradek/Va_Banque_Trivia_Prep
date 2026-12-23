@@ -24,6 +24,8 @@ class TypeDatabaseEntry:
     domain_path: str
     groups: tuple[GeneratedAnswerTypeGroup, ...]
     updated_at: str
+    category_brief: str = ""
+    avoid: tuple[str, ...] = ()
 
 
 def load_type_database_entry(
@@ -62,15 +64,23 @@ def load_type_database_entry(
         )
     pool = parse_generated_answer_type_pool(
         json.dumps(
-            {"analysis": "", "groups": record["groups"]},
+            {
+                "analysis": "",
+                "category_brief": record.get("category_brief", ""),
+                "avoid": record.get("avoid", []),
+                "groups": record["groups"],
+            },
             ensure_ascii=False,
-        )
+        ),
+        require_context_fields=False,
     )
     return TypeDatabaseEntry(
         domain_id=domain_id,
         domain_path=record["domain_path"],
         groups=pool.groups,
         updated_at=record["updated_at"],
+        category_brief=pool.category_brief,
+        avoid=pool.avoid,
     )
 
 
@@ -79,20 +89,29 @@ def save_type_database_entry(
     domain_path: str,
     groups: tuple[GeneratedAnswerTypeGroup, ...],
     path: Path = TYPE_DATABASE_PATH,
+    *,
+    category_brief: str = "",
+    avoid: tuple[str, ...] = (),
 ) -> TypeDatabaseEntry:
     if not domain_id.strip() or not domain_path.strip():
         raise ValueError("A domain ID and path are required for saved types.")
     if not groups:
         raise ValueError("At least one answer-type group is required.")
 
-    serialized_groups = json.loads(serialize_answer_type_groups(groups))[
-        "groups"
-    ]
+    serialized_pool = json.loads(
+        serialize_answer_type_groups(
+            groups,
+            category_brief=category_brief,
+            avoid=avoid,
+        )
+    )
+    serialized_groups = serialized_pool["groups"]
     validated_groups = parse_generated_answer_type_pool(
         json.dumps(
-            {"analysis": "", "groups": serialized_groups},
+            serialized_pool,
             ensure_ascii=False,
-        )
+        ),
+        require_context_fields=False,
     )
     path = Path(path)
     payload = _load_database_payload(path)
@@ -100,6 +119,8 @@ def save_type_database_entry(
     payload["categories"][domain_id] = {
         "domain_path": domain_path,
         "updated_at": updated_at,
+        "category_brief": validated_groups.category_brief,
+        "avoid": list(validated_groups.avoid),
         "groups": serialized_groups,
     }
 
@@ -119,6 +140,8 @@ def save_type_database_entry(
         domain_path=domain_path,
         groups=validated_groups.groups,
         updated_at=updated_at,
+        category_brief=validated_groups.category_brief,
+        avoid=validated_groups.avoid,
     )
 
 

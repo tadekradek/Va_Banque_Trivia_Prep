@@ -82,7 +82,7 @@ _UPLOAD_IMAGE_WIDGET_GENERATION_KEY = (
     "paintings_world_upload_image_widget_generation"
 )
 _UPLOAD_RESET_PENDING_KEY = "paintings_world_upload_reset_pending"
-_UPLOAD_MAX_OUTPUT_TOKENS = 800
+_UPLOAD_MAX_OUTPUT_TOKENS = 1200
 _FEEDBACK_STYLE = """
 <style>
 .paintings-world-feedback {
@@ -637,6 +637,15 @@ def _render_chat(
                             max_tokens,
                         ),
                         reasoning_tokens=usage["reasoning_tokens"],
+                        model=(
+                            usage.get("model")
+                            if isinstance(usage.get("model"), str)
+                            else None
+                        ),
+                        cached_input_tokens=usage.get(
+                            "cached_input_tokens"
+                        ),
+                        cache_write_tokens=usage.get("cache_write_tokens"),
                     )
 
         question = st.chat_input(
@@ -711,6 +720,9 @@ def _render_chat(
         output_tokens=stats["output_tokens"],
         output_token_limit=max_tokens,
         reasoning_tokens=stats["reasoning_tokens"],
+        model=model,
+        cached_input_tokens=stats["cached_input_tokens"],
+        cache_write_tokens=stats["cache_write_tokens"],
     )
     if stats["status"] != "completed":
         st.error(
@@ -729,7 +741,11 @@ def _render_chat(
             {
                 "role": "assistant",
                 "content": answer,
-                "usage": {**stats, "output_token_limit": max_tokens},
+                "usage": {
+                    "model": model,
+                    **stats,
+                    "output_token_limit": max_tokens,
+                },
             },
         ]
     )
@@ -1452,6 +1468,15 @@ def _render_upload_gpt(widget_generation: int) -> None:
                         output_tokens=usage["output_tokens"],
                         output_token_limit=usage["output_token_limit"],
                         reasoning_tokens=usage["reasoning_tokens"],
+                        model=(
+                            usage.get("model")
+                            if isinstance(usage.get("model"), str)
+                            else None
+                        ),
+                        cached_input_tokens=usage.get(
+                            "cached_input_tokens"
+                        ),
+                        cache_write_tokens=usage.get("cache_write_tokens"),
                     )
         return None
 
@@ -1519,6 +1544,7 @@ def _render_upload_gpt(widget_generation: int) -> None:
 
     stats = response_statistics(response)
     st.session_state[usage_key] = {
+        "model": model,
         **stats,
         "output_token_limit": max_tokens,
     }
@@ -1528,6 +1554,9 @@ def _render_upload_gpt(widget_generation: int) -> None:
             output_tokens=stats["output_tokens"],
             output_token_limit=max_tokens,
             reasoning_tokens=stats["reasoning_tokens"],
+            model=model,
+            cached_input_tokens=stats["cached_input_tokens"],
+            cache_write_tokens=stats["cache_write_tokens"],
         )
         st.error(
             f"Response was not completed: {stats['status']}; "

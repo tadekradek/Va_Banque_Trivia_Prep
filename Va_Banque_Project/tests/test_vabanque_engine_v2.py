@@ -11,6 +11,7 @@ from streamlit.testing.v1 import AppTest
 
 from features.free_chat import ui as free_chat_ui
 from features.vabanque_engine.data import Domain
+from features.vabanque_engine import ui as v1_ui
 from features.vabanque_engine.context_history import load_model_context_history
 from features.vabanque_engine_v2 import (
     answer_types as v2_answer_types,
@@ -18,10 +19,14 @@ from features.vabanque_engine_v2 import (
 from features.vabanque_engine_v2 import (
     calibration_ladders as v2_calibration_ladders,
 )
+from features.vabanque_engine_v2 import (
+    automatic_population as v2_automatic_population,
+)
 from features.vabanque_engine_v2 import data as v2_data
 from features.vabanque_engine_v2 import (
     question_generation as v2_question_generation,
 )
+from features.vabanque_engine_v2 import question_flow as v2_question_flow
 from features.vabanque_engine_v2 import (
     question_generator_ui as v2_question_generator_ui,
 )
@@ -297,9 +302,20 @@ def test_v2_phase1_controls_keep_independent_state_and_adjust_probabilities(
     )
     app = AppTest.from_string(
         """
-from features.vabanque_engine_v2.ui import render
+import streamlit as st
+from features.vabanque_engine_v2 import question_generator_ui, ui
 
-render()
+if "test_old_v2_token_defaults_seeded" not in st.session_state:
+    for prefix in (
+        ui._TYPE_ANSWER_SETTINGS_KEY_PREFIX,
+        question_generator_ui._SETTINGS_KEY_PREFIX,
+    ):
+        for token_setting in ("max_tokens", "anthropic_max_tokens"):
+            st.session_state[f"{prefix}_{token_setting}"] = 1200
+            st.session_state[f"{prefix}_kept_{token_setting}"] = 1200
+    st.session_state["test_old_v2_token_defaults_seeded"] = True
+
+ui.render()
 """
     ).run()
 
@@ -352,7 +368,7 @@ render()
     ).click().run()
     assert app.session_state[
         "vabanque_engine_v2_level2_probabilities"
-    ] == pytest.approx({"ROOT1": 0.9, "ROOT2": 0.6})
+    ] == pytest.approx({"ROOT1": 0.9, "ROOT2": 1.0})
 
     next(
         button
@@ -389,9 +405,13 @@ def test_v2_type_answer_generator_uses_category_fields_and_context_history(
 
     response_text = (
         '{"analysis":"Osoby dominują w tej kategorii.",'
+        '"category_brief":"Osoby związane z kategorią.",'
+        '"avoid":["zbyt niszowe postacie","niejednoznaczne fakty"],'
         '"groups":[{"group_name":"People","selection_probability":100,'
         '"types":[{"type":"Writer","form":"osoba",'
+        '"answer_shape":"nazwisko lub pełne imię i nazwisko",'
         '"selection_probability":60},{"type":"Explorer","form":"osoba",'
+        '"answer_shape":"nazwisko lub pełne imię i nazwisko",'
         '"selection_probability":40}]}]}'
     )
     model_requests = []
@@ -425,6 +445,24 @@ render()
 """
     ).run()
     assert not app.exception
+    assert app.session_state[v2_ui._LEVEL2_PROBABILITIES_KEY]["ROOT"] == 1.0
+    assert app.session_state[v2_ui._LEVEL3_PROBABILITIES_KEY]["ROOT"] == 1.0
+    assert next(
+        slider
+        for slider in app.slider
+        if slider.key == v2_ui._AUTOMATIC_LEVEL2_PROBABILITY_KEY
+    ).value == 1.0
+    assert next(
+        slider
+        for slider in app.slider
+        if slider.key == v2_ui._AUTOMATIC_LEVEL3_PROBABILITY_KEY
+    ).value == 1.0
+    assert app.session_state[
+        f"{v2_ui._TYPE_ANSWER_SETTINGS_KEY_PREFIX}_max_tokens"
+    ] == 1500
+    assert app.session_state[
+        f"{v2_question_generator_ui._SETTINGS_KEY_PREFIX}_max_tokens"
+    ] == 1500
     assert any(
         subheader.value == "Question 1/5"
         for subheader in app.subheader
@@ -448,7 +486,10 @@ render()
 
     prompt_key = f"{v2_ui._TYPE_ANSWER_KEY_PREFIX}_input_draft"
     expected_prompt = (
-        "Kategoria: Root > Child\n"
+        "Kategoria: Child\n"
+        "Hierarchia: Root > Child\n"
+        "Poziom 1: Root\n"
+        "Wylosowany poziom: 2\n"
         "Ocena kategorii: well-known\n"
         "Rozkład klas odpowiedzi: person 60%; place 40%"
     )
@@ -513,7 +554,7 @@ render()
     ] == response_text
     assert any(response_text in block.value for block in app.code)
     assert any(
-        button.label == "Validate, draw types, and send"
+        button.label == "Draw types and send"
         for button in app.button
     )
     assert not app.session_state[
@@ -529,7 +570,7 @@ render()
     next(
         button
         for button in app.button
-        if button.key == "vabanque_engine_v2_validate_and_draw_types"
+        if button.key == "vabanque_engine_v2_draw_and_send_types"
     ).click().run()
     assert not app.exception
     saved_types = v2_types_database.load_type_database_entry(
@@ -539,6 +580,20 @@ render()
     assert saved_types is not None
     assert saved_types.groups[0].group_name == "People"
     assert saved_types.groups[0].types[0].form == "osoba"
+    assert saved_types.category_brief == "Osoby związane z kategorią."
+    assert saved_types.avoid == (
+        "zbyt niszowe postacie",
+        "niejednoznaczne fakty",
+    )
+    question_prompt = app.session_state[
+        f"{v2_question_generator_ui._agent_key_prefix(1)}_input_draft"
+    ]
+    assert "Kategoria: Child" in question_prompt
+    assert "Hierarchia: Root > Child" in question_prompt
+    assert "Wylosowany poziom: 2" in question_prompt
+    assert "Opis kategorii: Osoby związane z kategorią." in question_prompt
+    assert "Unikaj: zbyt niszowe postacie; niejednoznaczne fakty" in question_prompt
+    assert "Kształt odpowiedzi: nazwisko lub pełne imię i nazwisko" in question_prompt
     assert model_requests[-1]["input"] == [
         {"role": "user", "content": "Default V2 type-answer context"},
         {"role": "user", "content": expected_prompt},
@@ -566,7 +621,7 @@ render()
     assert type_log["analysis"] == "Osoby dominują w tej kategorii."
 
 
-def test_v2_validate_and_send_retries_then_waits_for_confirmation(
+def test_v2_draw_and_send_does_not_retry_invalid_types(
     monkeypatch,
     tmp_path,
 ):
@@ -584,15 +639,12 @@ def test_v2_validate_and_send_retries_then_waits_for_confirmation(
         ),
     )
     responses = [
-        '{"analysis":"bad form","groups":[{"group_name":"People",'
+        '{"analysis":"bad form","category_brief":"Osoby z kategorii.",'
+        '"avoid":["postać niszowa","fakt niejednoznaczny"],'
+        '"groups":[{"group_name":"People",'
         '"selection_probability":100,"types":[{"type":"Writer",'
-        '"form":"unknown","selection_probability":100}]}]}',
-        '{"analysis":"bad sum","groups":[{"group_name":"People",'
-        '"selection_probability":100,"types":[{"type":"Writer",'
-        '"form":"osoba","selection_probability":90}]}]}',
-        '{"analysis":"valid after retry","groups":[{"group_name":"People",'
-        '"selection_probability":100,"types":[{"type":"Writer",'
-        '"form":"osoba","selection_probability":100}]}]}',
+        '"form":"unknown","answer_shape":"imię i nazwisko",'
+        '"selection_probability":100}]}]}',
     ]
     model_requests = []
 
@@ -642,13 +694,15 @@ render()
     next(
         button
         for button in app.button
-        if button.key == "vabanque_engine_v2_validate_and_draw_types"
+        if button.key == "vabanque_engine_v2_draw_and_send_types"
     ).click().run()
 
     assert not app.exception
-    assert len(model_requests) == 2
-    assert (
-        app.session_state[v2_ui._TYPE_ANSWER_VALIDATION_RETRIES_KEY] == 1
+    assert len(model_requests) == 1
+    assert not responses
+    assert any(
+        "Could not draw types from the generated response" in error.value
+        for error in app.error
     )
     assert (
         v2_types_database.load_type_database_entry(
@@ -661,50 +715,6 @@ render()
         v2_question_generator_ui._CATEGORY_CONTEXT_KEY
         not in app.session_state
     )
-
-    next(
-        button
-        for button in app.button
-        if button.key == "vabanque_engine_v2_validate_and_draw_types"
-    ).click().run()
-    assert not app.exception
-    assert len(model_requests) == 3
-    assert not responses
-    assert (
-        app.session_state[v2_ui._TYPE_ANSWER_VALIDATION_RETRIES_KEY] == 2
-    )
-    assert (
-        v2_types_database.load_type_database_entry(
-            "ROOT",
-            v2_ui._TYPE_DATABASE_PATH,
-        )
-        is None
-    )
-
-    next(
-        button
-        for button in app.button
-        if button.key == "vabanque_engine_v2_validate_and_draw_types"
-    ).click().run()
-    assert not app.exception
-    assert (
-        app.session_state[v2_ui._TYPE_ANSWER_VALIDATION_RETRIES_KEY] == 0
-    )
-    assert (
-        app.session_state[v2_ui._TYPE_ANSWER_VALIDATION_STATUS_KEY][0]
-        == "success"
-    )
-    assert v2_types_database.load_type_database_entry(
-        "ROOT",
-        v2_ui._TYPE_DATABASE_PATH,
-    ) is not None
-    assert (
-        v2_question_generator_ui._CATEGORY_CONTEXT_KEY in app.session_state
-    )
-    logged_attempts = v2_ui.TYPE_ANSWER_GENERATION_LOG_PATH.read_text(
-        encoding="utf-8"
-    ).splitlines()
-    assert len(logged_attempts) == 3
 
 
 def _write_calibration_fixture_database(directory: Path) -> Path:
@@ -770,16 +780,26 @@ def test_v2_question_message_omits_empty_lines_and_limits_previous_details():
 
     first_message = v2_question_generation.build_agent_message(
         1,
-        generated_category="Root > Child",
+        generated_category="Child",
+        hierarchy="Root > Child",
+        selected_level=2,
+        category_brief="A short category description.",
+        avoid=("niche facts", "ambiguous answers"),
         perspective=" ",
         answer_type="Writers",
+        answer_shape="a person's full name",
         calibration_ladders=(ladder,),
     )
     second_message = v2_question_generation.build_agent_message(
         2,
-        generated_category="Root > Child",
+        generated_category="Child",
+        hierarchy="Root > Child",
+        selected_level=2,
+        category_brief="A short category description.",
+        avoid=("niche facts", "ambiguous answers"),
         perspective="",
         answer_type="Writers",
+        answer_shape="a person's full name",
         calibration_ladders=(ladder,),
         previous_questions=(
             {
@@ -791,6 +811,17 @@ def test_v2_question_message_omits_empty_lines_and_limits_previous_details():
     )
 
     assert "Perspektywa:" not in first_message
+    assert "Kategoria: Child" in first_message
+    assert "Hierarchia: Root > Child" in first_message
+    assert "Wylosowany poziom: 2" in first_message
+    assert (
+        f"Głębokość: {v2_question_generation.DEPTH_TEXT[2]}"
+        in first_message
+    )
+    assert "każdy dorosły Polak" in first_message
+    assert "Opis kategorii: A short category description." in first_message
+    assert "Unikaj: niche facts; ambiguous answers" in first_message
+    assert "Kształt odpowiedzi: a person's full name" in first_message
     assert "Poprzednie Pytania:" not in first_message
     assert "Skala odniesienia" in first_message
     assert "- Inventors: 1) Known 2) Major 3) Early 4) Dispute 5) Rare" in first_message
@@ -802,29 +833,163 @@ def test_v2_question_message_omits_empty_lines_and_limits_previous_details():
 
 
 @pytest.mark.parametrize(
+    ("hierarchy", "category_name"),
+    (
+        ("Media > Prasa > Magazyny", "Magazyny"),
+        ("Nauki ścisłe > Dzieje Nauki", "Dzieje Nauki"),
+    ),
+)
+def test_v2_question_flow_uses_leaf_as_saved_category_name(
+    hierarchy,
+    category_name,
+):
+    flow = v2_question_flow.QuestionFlow(
+        hierarchy,
+        "Level 1",
+        (),
+        (),
+        (),
+    )
+
+    assert flow.category_name == category_name
+
+
+def test_engine_phase1_descend_defaults_upgrade_existing_sessions():
+    app = AppTest.from_string(
+        """
+import streamlit as st
+from features.vabanque_engine.data import Domain
+from features.vabanque_engine import ui as engine1
+from features.vabanque_engine_v2 import ui as engine2
+
+domain = Domain("ROOT", None, "Root", "Root", 1, 1)
+for engine in (engine1, engine2):
+    domain_ids = (domain.domain_id,)
+    st.session_state[engine._CATEGORY_IDS_KEY] = domain_ids
+    st.session_state[engine._CATEGORY_DEFAULT_WEIGHTS_KEY] = (
+        (domain.domain_id, domain.waga),
+    )
+    st.session_state[engine._WEIGHTS_KEY] = {domain.domain_id: 1.0}
+    st.session_state[engine._LEVEL2_PROBABILITIES_KEY] = {
+        domain.domain_id: 0.5
+    }
+    st.session_state[engine._LEVEL3_PROBABILITIES_KEY] = {
+        domain.domain_id: 0.8
+    }
+    for level in (2, 3):
+        value = 0.5 if level == 2 else 0.8
+        for suffix in ("slider", "input"):
+            st.session_state[
+                engine._control_key(domain.domain_id, level, suffix)
+            ] = value
+    if engine is engine1:
+        automatic_level2_key = (
+            engine._AUTOMATIC_POPULATION_LEVEL2_PROBABILITY_KEY
+        )
+        automatic_level3_key = (
+            engine._AUTOMATIC_POPULATION_LEVEL3_PROBABILITY_KEY
+        )
+    else:
+        automatic_level2_key = engine._AUTOMATIC_LEVEL2_PROBABILITY_KEY
+        automatic_level3_key = engine._AUTOMATIC_LEVEL3_PROBABILITY_KEY
+    st.session_state[automatic_level2_key] = 0.5
+    st.session_state[automatic_level3_key] = 0.8
+    engine._initialise_controls((domain,))
+    engine._render_automatic_population((domain,), (domain,))
+"""
+    ).run()
+
+    assert not app.exception
+    assert app.session_state[v1_ui._LEVEL2_PROBABILITIES_KEY]["ROOT"] == 1.0
+    assert app.session_state[v1_ui._LEVEL3_PROBABILITIES_KEY]["ROOT"] == 0.8
+    assert app.session_state[v1_ui._AUTOMATIC_POPULATION_LEVEL2_PROBABILITY_KEY] == 1.0
+    assert app.session_state[v1_ui._AUTOMATIC_POPULATION_LEVEL3_PROBABILITY_KEY] == 0.8
+    assert app.session_state[v2_ui._LEVEL2_PROBABILITIES_KEY]["ROOT"] == 1.0
+    assert app.session_state[v2_ui._LEVEL3_PROBABILITIES_KEY]["ROOT"] == 0.8
+    assert app.session_state[v2_ui._AUTOMATIC_LEVEL2_PROBABILITY_KEY] == 1.0
+    assert app.session_state[v2_ui._AUTOMATIC_LEVEL3_PROBABILITY_KEY] == 0.8
+
+
+def test_v2_automatic_type_generation_includes_hierarchy_metadata(
+    monkeypatch,
+    tmp_path,
+):
+    requests = []
+    response = (
+        '{"analysis":"","category_brief":"Description",'
+        '"avoid":["first","second"],"groups":[{"group_name":"People",'
+        '"selection_probability":100,"types":[{"type":"Writer",'
+        '"form":"osoba","answer_shape":"full name",'
+        '"selection_probability":100}]}]}'
+    )
+    monkeypatch.setattr(
+        v2_automatic_population,
+        "_run_chat_request",
+        lambda **kwargs: requests.append(kwargs) or response,
+    )
+    monkeypatch.setattr(
+        v2_automatic_population,
+        "append_type_generation_log",
+        Mock(),
+    )
+    context = v2_data.AnswerTypePromptContext(
+        "LEAF",
+        "Root > Child > Leaf",
+        "open",
+        "person 100%",
+    )
+
+    pool = v2_automatic_population._generate_answer_type_groups(
+        context,
+        SimpleNamespace(context_message="Type context"),
+        tmp_path / "history.json",
+        "test-key",
+        [],
+        [],
+    )
+
+    assert requests[0]["prompt"] == (
+        "Kategoria: Leaf\n"
+        "Hierarchia: Root > Child > Leaf\n"
+        "Poziom 1: Root\n"
+        "Wylosowany poziom: 3\n"
+        "Ocena kategorii: open\n"
+        "Rozkład klas odpowiedzi: person 100%"
+    )
+    assert pool.category_brief == "Description"
+    assert pool.avoid == ("first", "second")
+
+
+@pytest.mark.parametrize(
     ("content", "message"),
     (
         (
-            '{"analysis":"ok","groups":[{"group_name":"A",'
+            '{"analysis":"ok","category_brief":"Brief",'
+            '"avoid":["one","two"],"groups":[{"group_name":"A",'
             '"selection_probability":50,"types":[{"type":"One",'
-            '"form":"osoba","selection_probability":100}]},'
+            '"form":"osoba","answer_shape":"a person",'
+            '"selection_probability":100}]},'
             '{"group_name":"B","selection_probability":40,"types":'
             '[{"type":"Two","form":"miejsce",'
-            '"selection_probability":100}]}]}',
+            '"answer_shape":"a place","selection_probability":100}]}]}',
             "must sum to 100",
         ),
         (
-            '{"analysis":"ok","groups":[{"group_name":"A",'
+            '{"analysis":"ok","category_brief":"Brief",'
+            '"avoid":["one","two"],"groups":[{"group_name":"A",'
             '"selection_probability":100,"types":[{"type":"One",'
-            '"form":"osoba","selection_probability":60},'
+            '"form":"osoba","answer_shape":"a person",'
+            '"selection_probability":60},'
             '{"type":"Two","form":"miejsce",'
-            '"selection_probability":30}]}]}',
+            '"answer_shape":"a place","selection_probability":30}]}]}',
             "must sum to 100",
         ),
         (
-            '{"analysis":"ok","groups":[{"group_name":"A",'
+            '{"analysis":"ok","category_brief":"Brief",'
+            '"avoid":["one","two"],"groups":[{"group_name":"A",'
             '"selection_probability":100,"types":[{"type":"One",'
-            '"form":"not-a-form","selection_probability":100}]}]}',
+            '"form":"not-a-form","answer_shape":"a thing",'
+            '"selection_probability":100}]}]}',
             "15 recognized answer forms",
         ),
         ('{"analysis":"ok","question_types":[]}', "groups list"),
@@ -841,11 +1006,14 @@ def test_v2_mode_b_answer_type_parser_rejects_invalid_results(
 
 def test_v2_mode_b_answer_type_parser_accepts_valid_groups():
     pool = v2_answer_types.parse_generated_answer_type_pool(
-        '{"analysis":"ignored","groups":[{"group_name":"People",'
+        '{"analysis":"ignored","category_brief":"People in this category.",'
+        '"avoid":["niche subjects","ambiguous cases"],'
+        '"groups":[{"group_name":"People",'
         '"selection_probability":100,"types":[{"type":"Writer",'
-        '"form":"osoba","selection_probability":60},'
+        '"form":"osoba","answer_shape":"a full name",'
+        '"selection_probability":60},'
         '{"type":"Explorer","form":"osoba",'
-        '"selection_probability":40}]}]}'
+        '"answer_shape":"a full name","selection_probability":40}]}]}'
     )
 
     assert pool.groups == (
@@ -853,24 +1021,74 @@ def test_v2_mode_b_answer_type_parser_accepts_valid_groups():
             "People",
             100,
             (
-                v2_answer_types.GeneratedAnswerType("Writer", "osoba", 60),
-                v2_answer_types.GeneratedAnswerType("Explorer", "osoba", 40),
+                v2_answer_types.GeneratedAnswerType(
+                    "Writer", "osoba", 60, "a full name"
+                ),
+                v2_answer_types.GeneratedAnswerType(
+                    "Explorer", "osoba", 40, "a full name"
+                ),
             ),
         ),
     )
+    assert pool.category_brief == "People in this category."
+    assert pool.avoid == ("niche subjects", "ambiguous cases")
     assert len(v2_answer_types.ANSWER_TYPE_FORMS) == 15
     assert "ignored" not in repr(pool)
 
 
+@pytest.mark.parametrize(
+    ("field", "message"),
+    (
+        ("category_brief", "category_brief"),
+        ("avoid", "avoid list"),
+        ("answer_shape", "answer_shape"),
+    ),
+)
+def test_v2_answer_type_parser_requires_new_metadata(field, message):
+    payload = {
+        "analysis": "",
+        "category_brief": "Description",
+        "avoid": ["first", "second"],
+        "groups": [
+            {
+                "group_name": "People",
+                "selection_probability": 100,
+                "types": [
+                    {
+                        "type": "Writer",
+                        "form": "osoba",
+                        "answer_shape": "full name",
+                        "selection_probability": 100,
+                    }
+                ],
+            }
+        ],
+    }
+    if field == "answer_shape":
+        del payload["groups"][0]["types"][0][field]
+    else:
+        del payload[field]
+
+    with pytest.raises(ValueError, match=message):
+        v2_answer_types.parse_generated_answer_type_pool(
+            json.dumps(payload)
+        )
+
+
 def test_v2_draw_uses_group_and_nested_type_probabilities():
     pool = v2_answer_types.parse_generated_answer_type_pool(
-        '{"analysis":"ignored","groups":[{"group_name":"People",'
+        '{"analysis":"ignored","category_brief":"People in this category.",'
+        '"avoid":["niche subjects","ambiguous cases"],'
+        '"groups":[{"group_name":"People",'
         '"selection_probability":70,"types":[{"type":"Writer",'
-        '"form":"osoba","selection_probability":20},'
+        '"form":"osoba","answer_shape":"a full name",'
+        '"selection_probability":20},'
         '{"type":"Explorer","form":"osoba",'
-        '"selection_probability":80}]},{"group_name":"Places",'
+        '"answer_shape":"a full name","selection_probability":80}]},'
+        '{"group_name":"Places",'
         '"selection_probability":30,"types":[{"type":"City",'
-        '"form":"miejsce","selection_probability":100}]}]}'
+        '"form":"miejsce","answer_shape":"a place name",'
+        '"selection_probability":100}]}]}'
     )
 
     class FixedRandom:
@@ -891,8 +1109,12 @@ def test_v2_draw_uses_group_and_nested_type_probabilities():
     )
 
     assert draws == (
-        v2_answer_types.DrawnAnswerType("People", "Explorer", "osoba"),
-        v2_answer_types.DrawnAnswerType("Places", "City", "miejsce"),
+        v2_answer_types.DrawnAnswerType(
+            "People", "Explorer", "osoba", "a full name"
+        ),
+        v2_answer_types.DrawnAnswerType(
+            "Places", "City", "miejsce", "a place name"
+        ),
     )
     assert random_source.weights == [(70, 30), (20, 80), (70, 30), (100,)]
 
@@ -941,6 +1163,91 @@ clear_generator_state()
     )
     assert loaded_entry is not None
     assert loaded_entry.groups[0].types[0].form == "osoba"
+    assert loaded_entry.category_brief == ""
+    assert loaded_entry.avoid == ()
+
+
+def test_v2_type_database_loads_legacy_records_without_new_metadata(tmp_path):
+    database_path = tmp_path / "legacy_types_db.json"
+    database_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "categories": {
+                    "ROOT": {
+                        "domain_path": "Root",
+                        "updated_at": "2025-01-01T00:00:00+00:00",
+                        "groups": [
+                            {
+                                "group_name": "People",
+                                "selection_probability": 100,
+                                "types": [
+                                    {
+                                        "type": "Writer",
+                                        "form": "osoba",
+                                        "selection_probability": 100,
+                                    }
+                                ],
+                            }
+                        ],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    entry = v2_types_database.load_type_database_entry(
+        "ROOT",
+        database_path,
+    )
+
+    assert entry is not None
+    assert entry.category_brief == ""
+    assert entry.avoid == ()
+    assert entry.groups[0].types[0].answer_shape == ""
+
+
+def test_v2_legacy_saved_types_can_still_be_drawn_and_sent(
+    monkeypatch,
+    tmp_path,
+):
+    database_path = tmp_path / "legacy_types_db.json"
+    groups = (
+        v2_answer_types.GeneratedAnswerTypeGroup(
+            "People",
+            100,
+            (v2_answer_types.GeneratedAnswerType("Writer", "osoba", 100),),
+        ),
+    )
+    v2_types_database.save_type_database_entry(
+        "ROOT",
+        "Root",
+        groups,
+        database_path,
+    )
+    monkeypatch.setattr(v2_ui, "_TYPE_DATABASE_PATH", database_path)
+    monkeypatch.setattr(
+        v2_ui,
+        "send_types_to_question_generator",
+        Mock(),
+    )
+    app = AppTest.from_string(
+        """
+from features.vabanque_engine_v2.data import AnswerTypePromptContext
+from features.vabanque_engine_v2 import ui
+
+ui._send_category_to_type_answer_generator(
+    AnswerTypePromptContext("ROOT", "Root", "open", "person 100%"),
+    "ROOT",
+)
+ui._draw_and_send_types()
+"""
+    ).run()
+
+    assert not app.exception
+    assert v2_ui._TYPE_ANSWER_ERROR_KEY not in app.session_state
+    assert len(app.session_state[v2_ui._TYPE_ANSWER_DRAWS_KEY]) == 5
 
 
 def test_v2_new_category_discards_previous_question_state(monkeypatch):
@@ -1140,9 +1447,18 @@ question_ui.render()
     request = model_requests[0]
     assert request["input"][0]["role"] == "user"
     message = request["input"][0]["content"]
-    assert "Kategoria: Root > Child > Leaf" in message
+    assert "Kategoria: Leaf" in message
+    assert "Hierarchia: Root > Child > Leaf" in message
+    assert "Wylosowany poziom: 3" in message
+    assert (
+        f"Głębokość: {v2_question_generation.DEPTH_TEXT[3]}"
+        in message
+    )
+    assert "Opis kategorii: brak danych" in message
+    assert "Unikaj: brak danych" in message
     assert "Perspektywa: People" in message
     assert "Typ Odpowiedzi: person" in message
+    assert "Kształt odpowiedzi: brak danych" in message
     assert "Skala odniesienia" in message
     assert "Other category" in message
     assert "Poprzednie Pytania:" not in message
@@ -1290,7 +1606,18 @@ def test_v2_batch_population_uses_per_hierarchy_settings_and_keeps_successes(
         """
 import streamlit as st
 from features.vabanque_engine.data import Domain
+from features.vabanque_engine_v2 import ui
 from features.vabanque_engine_v2.ui import _render_batch_population
+
+if ui._BATCH_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY not in st.session_state:
+    for domain_id in ("ROOT1", "ROOT2"):
+        previous_value = 0.5 if domain_id == "ROOT1" else 0.8
+        st.session_state[
+            f"{ui._BATCH_LEVEL2_PROBABILITY_KEY_PREFIX}_{domain_id}"
+        ] = previous_value
+        st.session_state[
+            f"{ui._BATCH_LEVEL3_PROBABILITY_KEY_PREFIX}_{domain_id}"
+        ] = previous_value
 
 domains = (
     Domain("ROOT1", None, "Root One", "Root One", 1, 1),
@@ -1307,6 +1634,16 @@ _render_batch_population(domains, (domains[0], domains[3]))
     assert app.selectbox[0].value == "low"
     app.selectbox[0].set_value("high").run()
     app.multiselect[0].set_value(["ROOT1", "ROOT2"]).run()
+    for key in (
+        "vabanque_engine_v2_batch_level2_probability_ROOT1",
+        "vabanque_engine_v2_batch_level3_probability_ROOT1",
+    ):
+        assert next(slider for slider in app.slider if slider.key == key).value == 1.0
+    for key in (
+        "vabanque_engine_v2_batch_level2_probability_ROOT2",
+        "vabanque_engine_v2_batch_level3_probability_ROOT2",
+    ):
+        assert next(slider for slider in app.slider if slider.key == key).value == 0.8
     next(
         slider
         for slider in app.slider

@@ -69,6 +69,70 @@ _show_prompt_record(
     )
 
 
+@pytest.mark.parametrize(
+    ("module", "callback", "pending_key"),
+    [
+        (
+            "features.vabanque_engine.ui",
+            "_queue_model_context_restore",
+            "_MODEL_CONTEXT_RESTORE_PENDING_KEY",
+        ),
+        (
+            "features.vabanque_engine_v2.question_generator_ui",
+            "_queue_context_restore",
+            "_CONTEXT_RESTORE_PENDING_KEY",
+        ),
+        (
+            "features.vabanque_engine_v2.ui",
+            "_queue_type_answer_context_restore",
+            "_TYPE_ANSWER_HISTORY_RESTORE_PENDING_KEY",
+        ),
+    ],
+)
+def test_context_version_restore_updates_main_app_from_dialog(
+    module,
+    callback,
+    pending_key,
+):
+    app = AppTest.from_string(
+        f"""
+import streamlit as st
+from {module} import {callback}, {pending_key} as pending_key
+
+if "model_context" not in st.session_state:
+    st.session_state["model_context"] = "Current context"
+
+@st.dialog("Model context version")
+def show_version():
+    st.button(
+        "Restore this version",
+        on_click={callback},
+        args=("Historical context",),
+    )
+
+if st.button("Open context version"):
+    show_version()
+
+restored_context = st.session_state.pop(pending_key, None)
+if restored_context is not None:
+    st.session_state["model_context"] = restored_context
+st.text_area("Model context", key="model_context")
+"""
+    ).run()
+    app.button[0].click().run()
+    restore_button = next(
+        button for button in app.button if button.label == "Restore this version"
+    )
+    restore_button.click().run()
+
+    assert not app.exception
+    assert next(
+        text_area
+        for text_area in app.text_area
+        if text_area.key == "model_context"
+    ).value == "Historical context"
+
+
 def test_free_chat_history_button_starts_with_prompt_and_uses_x_delete():
     app = AppTest.from_string(
         """

@@ -10,6 +10,7 @@ import streamlit.components.v1 as components
 from features.vabanque_game.state import (
     CATEGORIES,
     GameState,
+    HostDisplaySettings,
     PLAYERS,
     questions_for_game_state,
 )
@@ -25,6 +26,7 @@ def render_question_board(
     compact_width_scale: int = 100,
     compact_height_scale: int = 100,
     full_screen: bool = False,
+    host_display_settings: HostDisplaySettings | None = None,
 ) -> None:
     questions = questions_for_game_state(game_state)
     category_button_selectors = tuple(
@@ -32,6 +34,10 @@ def render_question_board(
         for category_number in range(1, 7)
     )
     category_selectors = ",\n".join(category_button_selectors)
+    category_font_selectors = ",\n".join(
+        f"{selector},\n{selector} *"
+        for selector in category_button_selectors
+    )
     disabled_category_selectors = ",\n".join(
         f"{selector}:disabled" for selector in category_button_selectors
     )
@@ -40,6 +46,10 @@ def render_question_board(
         for question in questions
     )
     selectors = ",\n".join(question_button_selectors)
+    question_font_selectors = ",\n".join(
+        f"{selector},\n{selector} *"
+        for selector in question_button_selectors
+    )
     hover_selectors = ",\n".join(
         f"{selector}:hover" for selector in question_button_selectors
     )
@@ -53,13 +63,10 @@ def render_question_board(
             f"{game_state.selected_question_id} button"
         )
     if compact:
-        scale = max(0.2, min(1.0, compact_scale / 100))
+        display_settings = host_display_settings or HostDisplaySettings()
         width_scale = max(0.2, min(1.0, compact_width_scale / 100))
-        height_scale = max(0.2, min(1.0, compact_height_scale / 100))
-        compact_height = max(10, round(48 * scale * height_scale))
-        compact_height_cqw = 5.3 * scale * height_scale
-        category_font_size = max(0.3, 0.9 * scale)
-        point_font_size = max(0.3, 1.5 * scale)
+        compact_category_height = display_settings.category_cell_height_px
+        compact_question_height = display_settings.question_cell_height_px
         board_styles = f"""
         <style>
         .st-key-vabanque-controller-board {{
@@ -94,8 +101,6 @@ def render_question_board(
         {selectors} {{
             box-sizing: border-box;
             width: 100% !important;
-            min-height: {compact_height}px !important;
-            height: {compact_height}px !important;
             padding: 0;
             border: 1px solid #07102e;
             border-radius: 0;
@@ -104,12 +109,28 @@ def render_question_board(
             line-height: 1;
         }}
         {category_selectors} {{
+            min-height: {compact_category_height}px !important;
+            height: {compact_category_height}px !important;
+        }}
+        {selectors} {{
+            min-height: {compact_question_height}px !important;
+            height: {compact_question_height}px !important;
+        }}
+        {category_selectors} {{
             color: #ffffff;
-            font-size: clamp(0.375rem, {category_font_size}vw, 0.85rem);
+            font-weight: 900;
             text-align: center;
             text-transform: uppercase;
-            white-space: nowrap;
-            overflow: hidden;
+            align-items: flex-start !important;
+            overflow: visible !important;
+            white-space: normal !important;
+        }}
+        {category_font_selectors} {{
+            font-size: {display_settings.category_font_size_px}px !important;
+            line-height: 1.1 !important;
+            overflow: visible !important;
+            overflow-wrap: anywhere !important;
+            white-space: normal !important;
         }}
         {disabled_category_selectors} {{
             background: #123bba !important;
@@ -120,7 +141,10 @@ def render_question_board(
         {selectors} {{
             background: #198754;
             color: #ffd21a;
-            font-size: clamp(0.375rem, {point_font_size}vw, 1.5rem);
+        }}
+        {question_font_selectors} {{
+            font-size: {display_settings.question_value_font_size_px}px !important;
+            line-height: 1 !important;
         }}
         {hover_selectors} {{
             background: #157347;
@@ -148,22 +172,6 @@ def render_question_board(
             font-size: clamp(1.2rem, 2vw, 2rem);
             font-weight: 800;
             text-align: center;
-        }}
-        @supports (height: 1cqw) {{
-            .st-key-vabanque-controller-board {{
-                container-type: inline-size;
-            }}
-            {category_selectors},
-            {selectors} {{
-                height: clamp(10px, {compact_height_cqw:.2f}cqw, 12vh) !important;
-                min-height: clamp(10px, {compact_height_cqw:.2f}cqw, 12vh) !important;
-            }}
-            {category_selectors} {{
-                font-size: clamp(0.375rem, {category_font_size}cqw, 0.85rem);
-            }}
-            {selectors} {{
-                font-size: clamp(0.375rem, {point_font_size}cqw, 1.5rem);
-            }}
         }}
         </style>
         """
@@ -601,26 +609,55 @@ def render_controller_event_bridge(
     )
 
 
-def render_phase_timer(label: str, deadline: float | None) -> None:
+def render_phase_timer(
+    label: str,
+    deadline: float | None,
+    *,
+    font_size_px: int = 16,
+    box_height_px: int = 60,
+) -> None:
+    label_height_px = round(font_size_px * 1.2)
     components.html(
         f"""
+        <style>
+          html, body {{ margin:0; padding:0; }}
+        </style>
         <div style="
           box-sizing:border-box;
-          height:120px;
-          padding:12px;
-          border:2px solid #07102e;
-          background:#123bba;
-          color:#ffffff;
+          width:100%;
           display:flex;
           flex-direction:column;
-          justify-content:center;
-          gap:8px;
+          gap:3px;
           font-family:sans-serif;
-          font-size:1.1rem;
           font-weight:900;
         ">
-          <strong>{escape(label)}</strong>
-          <strong id="vabanque-countdown"></strong>
+          <strong style="
+            color:#ffffff;
+            font-size:{font_size_px}px;
+            font-weight:900;
+            line-height:1.2;
+          ">{escape(label)}</strong>
+          <div style="
+            box-sizing:border-box;
+            height:{box_height_px}px;
+            min-height:{box_height_px}px;
+            padding:4px 10px;
+            border:1px solid #07102e;
+            border-radius:0.25rem;
+            background:#123bba;
+            color:#ffffff;
+            display:flex;
+            align-items:center;
+            justify-content:flex-start;
+            line-height:1;
+          ">
+            <strong id="vabanque-countdown" style="
+              color:#ffffff;
+              font-size:{font_size_px}px;
+              font-weight:900;
+              line-height:1;
+            "></strong>
+          </div>
         </div>
         <script>
         const deadlineSeconds = {json.dumps(deadline)};
@@ -643,16 +680,27 @@ def render_phase_timer(label: str, deadline: float | None) -> None:
         if (deadline !== null) timer = window.setInterval(update, 100);
         </script>
         """,
-        height=120,
+        height=box_height_px + label_height_px + 3,
     )
 
 
 def render_sound_player(
     game_state: GameState,
     sound_data_uri: str,
+    premia_sound_data_uri: str = "",
 ) -> None:
     event_id = game_state.sound_event_id
     sound_at = game_state.sound_at
+    premia_question_id = game_state.premia_question_id
+    premia_button_selector = (
+        f".st-key-vabanque-question-{premia_question_id} button"
+        if (
+            game_state.status == "active"
+            and premia_question_id is not None
+            and game_state.selected_question_id is None
+        )
+        else ""
+    )
     components.html(
         f"""
         <script>
@@ -661,6 +709,89 @@ def render_sound_player(
         const eventId = {json.dumps(event_id)};
         const soundData = {json.dumps(sound_data_uri)};
         const soundAt = {json.dumps(sound_at)};
+        const isPremiaSound = {json.dumps(game_state.sound_kind == "premia")};
+        const gameId = {json.dumps(game_state.game_id)};
+        const premiaQuestionId = {json.dumps(premia_question_id)};
+        const premiaPlaybackKey = JSON.stringify([gameId, premiaQuestionId]);
+        const premiaButtonSelector = {json.dumps(premia_button_selector)};
+        const premiaSoundData = {json.dumps(premia_sound_data_uri)};
+        let premiaAudio = pageWindow.__vabanquePremiaAudio;
+        if (
+          premiaSoundData &&
+          (!premiaAudio || pageWindow.__vabanquePremiaAudioData !== premiaSoundData)
+        ) {{
+          premiaAudio = new pageWindow.Audio(premiaSoundData);
+          premiaAudio.preload = "auto";
+          premiaAudio.load();
+          pageWindow.__vabanquePremiaAudio = premiaAudio;
+          pageWindow.__vabanquePremiaAudioData = premiaSoundData;
+        }}
+
+        const previousPremiaClickHandler =
+          pageWindow.__vabanquePremiaClickHandler;
+        if (previousPremiaClickHandler) {{
+          pageDocument.removeEventListener(
+            "click",
+            previousPremiaClickHandler,
+            true
+          );
+        }}
+        pageWindow.__vabanquePremiaClickHandler = null;
+
+        const reportPlaybackFailure = (playback) => {{
+          if (playback && playback.catch) {{
+            playback.catch((error) => {{
+              pageDocument.documentElement.dataset.vabanqueAudioError =
+                String(error);
+              console.error("Could not start the Vabanque sound:", error);
+            }});
+          }}
+        }};
+
+        if (premiaButtonSelector && premiaAudio) {{
+          const premiaClickHandler = (event) => {{
+            const eventTarget = event.target;
+            const target = eventTarget instanceof pageWindow.Element
+              ? eventTarget
+              : eventTarget && eventTarget.parentElement;
+            const button = target
+              ? target.closest(premiaButtonSelector)
+              : null;
+            if (!button || button.disabled) return;
+            const existingPendingSound =
+              pageWindow.__vabanquePremiaPendingSound;
+            const currentSound = pageWindow.__vabanqueGameSound;
+            if (
+              existingPendingSound &&
+              existingPendingSound.premiaPlaybackKey === premiaPlaybackKey
+            ) return;
+            if (
+              currentSound &&
+              currentSound.premiaPlaybackKey === premiaPlaybackKey &&
+              currentSound.played
+            ) return;
+            if (currentSound) {{
+              pageWindow.clearTimeout(currentSound.timeout);
+              currentSound.audio.pause();
+            }}
+            premiaAudio.currentTime = 0;
+            premiaAudio.loop = false;
+            premiaAudio.muted = false;
+            const pendingSound = {{
+              eventId: null,
+              audio: premiaAudio,
+              timeout: null,
+              played: true,
+              premiaPlaybackKey: premiaPlaybackKey
+            }};
+            pageWindow.__vabanquePremiaPendingSound = pendingSound;
+            pageWindow.__vabanqueGameSound = pendingSound;
+            reportPlaybackFailure(premiaAudio.play());
+          }};
+          pageDocument.addEventListener("click", premiaClickHandler, true);
+          pageWindow.__vabanquePremiaClickHandler = premiaClickHandler;
+        }}
+
         const existing = pageWindow.__vabanqueGameSound;
         const stopExistingSound = () => {{
           if (!existing) return;
@@ -668,37 +799,50 @@ def render_sound_player(
           existing.audio.pause();
         }};
 
-        if (!eventId || soundAt === null) {{
-          stopExistingSound();
-          pageWindow.__vabanqueGameSound = null;
+        if (
+          eventId &&
+          isPremiaSound &&
+          existing &&
+          existing.premiaPlaybackKey === premiaPlaybackKey
+        ) {{
+          existing.eventId = eventId;
+          pageWindow.__vabanqueGameSound = existing;
+          pageWindow.__vabanquePremiaPendingSound = null;
+        }} else if (!eventId || (!isPremiaSound && soundAt === null)) {{
+          const premiaPlaybackAlreadyStarted =
+            existing &&
+            existing.premiaPlaybackKey === premiaPlaybackKey &&
+            existing.played;
+          if (!premiaPlaybackAlreadyStarted) {{
+            stopExistingSound();
+            pageWindow.__vabanqueGameSound = null;
+            pageWindow.__vabanquePremiaPendingSound = null;
+          }}
         }} else if (!existing || existing.eventId !== eventId) {{
           stopExistingSound();
           const audio = new pageWindow.Audio(soundData);
           audio.preload = "auto";
-          audio.loop = true;
-          audio.muted = true;
-          const playback = audio.play();
+          audio.loop = !isPremiaSound;
+          audio.muted = !isPremiaSound;
           const soundState = {{
             eventId: eventId,
             audio: audio,
             timeout: null,
-            played: false
+            played: isPremiaSound,
+            premiaPlaybackKey: isPremiaSound ? premiaPlaybackKey : null
           }};
           pageWindow.__vabanqueGameSound = soundState;
-          soundState.timeout = pageWindow.setTimeout(() => {{
-            if (pageWindow.__vabanqueGameSound !== soundState) return;
-            audio.loop = false;
-            audio.currentTime = 0;
-            audio.muted = false;
-            soundState.played = true;
-          }}, Math.max(0, soundAt * 1000 - Date.now()));
-          if (playback && playback.catch) {{
-            playback.catch((error) => {{
-              pageDocument.documentElement.dataset.vabanqueAudioError =
-                String(error);
-              console.error("Could not start the Vabanque warning sound:", error);
-            }});
+          const playback = audio.play();
+          if (!isPremiaSound) {{
+            soundState.timeout = pageWindow.setTimeout(() => {{
+              if (pageWindow.__vabanqueGameSound !== soundState) return;
+              audio.loop = false;
+              audio.currentTime = 0;
+              audio.muted = false;
+              soundState.played = true;
+            }}, Math.max(0, soundAt * 1000 - Date.now()));
           }}
+          reportPlaybackFailure(playback);
         }}
         </script>
         """,

@@ -257,11 +257,12 @@ def test_free_chat_page_loads_with_blank_context_and_instructions():
         "Model",
         "Reasoning effort",
     ]
+    assert app.selectbox[0].value == "gpt-6-luna"
     assert next(
         number_input
         for number_input in app.number_input
         if number_input.label == "Maximum output tokens"
-    ).value == 1500
+    ).value == 1200
     assert app.session_state["free_chat_instructions"] == ""
     assert app.session_state["free_chat_model_context"] == ""
     assert any(

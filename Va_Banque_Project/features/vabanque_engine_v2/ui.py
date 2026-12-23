@@ -51,13 +51,13 @@ from features.vabanque_engine_v2.config import (
     QUESTION_REPETITIONS_PER_AGENT,
     TYPE_DATABASE_PATH,
     TYPE_ANSWER_GENERATION_LOG_PATH,
-    TYPE_ANSWER_VALIDATION_RETRY_LIMIT,
 )
 from features.vabanque_engine_v2.type_generation_log import (
     append_type_generation_log,
 )
 from features.vabanque_engine_v2.question_generator_ui import (
     clear_generator_state,
+    initialize_max_output_token_defaults,
     render as render_question_generator,
     send_types_to_question_generator,
 )
@@ -74,6 +74,7 @@ from shared.config import PROJECT_DIR
 from shared.openai_ui import (
     read_ai_settings,
     render_openai_settings,
+    render_token_cost_summary,
     render_token_usage,
 )
 
@@ -88,8 +89,12 @@ _LEVEL3_PROBABILITIES_KEY = "vabanque_engine_v2_level3_probabilities"
 _COUNT_KEY = "vabanque_engine_v2_category_count"
 _COUNT_VALUE_KEY = "vabanque_engine_v2_category_count_value"
 _COUNT_DEFAULT_VERSION_KEY = "vabanque_engine_v2_category_count_default_version"
+_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY = (
+    "vabanque_engine_v2_descend_probability_default_version"
+)
 _RESULTS_KEY = "vabanque_engine_v2_generated_categories"
-_DEFAULT_DESCEND_PROBABILITY = 0.5
+_PREVIOUS_DESCEND_PROBABILITY_DEFAULT = 0.5
+_DEFAULT_DESCEND_PROBABILITY = 1.0
 _TYPE_ANSWER_SETTINGS_KEY_PREFIX = (
     "vabanque_engine_v2_type_answer_generator"
 )
@@ -102,6 +107,9 @@ _TYPE_ANSWER_MAIN_CATEGORY_ID_KEY = (
 )
 _TYPE_ANSWER_GENERATED_RESPONSE_KEY = (
     "vabanque_engine_v2_type_answer_generated_response"
+)
+_TYPE_ANSWER_LEGACY_RESPONSE_KEY = (
+    "vabanque_engine_v2_type_answer_legacy_response"
 )
 _TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY = (
     "vabanque_engine_v2_type_answer_generation_in_progress"
@@ -118,11 +126,8 @@ _TYPE_ANSWER_SENT_STATUS_KEY = (
 _TYPE_ANSWER_GENERATION_ATTEMPTS_KEY = (
     "vabanque_engine_v2_type_answer_generation_attempts"
 )
-_TYPE_ANSWER_VALIDATION_RETRIES_KEY = (
-    "vabanque_engine_v2_type_answer_validation_retries"
-)
-_TYPE_ANSWER_VALIDATION_STATUS_KEY = (
-    "vabanque_engine_v2_type_answer_validation_status"
+_TYPE_ANSWER_STATUS_KEY = (
+    "vabanque_engine_v2_type_answer_status"
 )
 _TYPE_ANSWER_CONTEXT_VALUE_KEY = (
     "vabanque_engine_v2_type_answer_context_value"
@@ -143,7 +148,10 @@ _TYPE_ANSWER_CONTEXT_UPDATE_STATUS_KEY = (
     "vabanque_engine_v2_type_answer_context_update_status"
 )
 _TYPE_ANSWER_PROMPT_TEMPLATE = (
-    "Kategoria: {{domain_path}}\n"
+    "Kategoria: {{category_name}}\n"
+    "Hierarchia: {{domain_path}}\n"
+    "Poziom 1: {{level1_hierarchy}}\n"
+    "Wylosowany poziom: {{hierarchy_level}}\n"
     "Ocena kategorii: {{ocena}}\n"
     "Rozkład klas odpowiedzi: {{rozklad}}"
 )
@@ -165,6 +173,9 @@ _AUTOMATIC_LEVEL2_PROBABILITY_KEY = (
 )
 _AUTOMATIC_LEVEL3_PROBABILITY_KEY = (
     "vabanque_engine_v2_automatic_population_level3_probability"
+)
+_AUTOMATIC_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY = (
+    "vabanque_engine_v2_automatic_descend_probability_default_version"
 )
 _AUTOMATIC_REASONING_EFFORT_KEY = (
     "vabanque_engine_v2_automatic_population_reasoning_effort"
@@ -191,6 +202,9 @@ _BATCH_LEVEL2_PROBABILITY_KEY_PREFIX = (
 )
 _BATCH_LEVEL3_PROBABILITY_KEY_PREFIX = (
     "vabanque_engine_v2_batch_level3_probability"
+)
+_BATCH_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY = (
+    "vabanque_engine_v2_batch_descend_probability_default_version"
 )
 _BATCH_REASONING_EFFORT_KEY = (
     "vabanque_engine_v2_batch_reasoning_effort"
@@ -355,6 +369,36 @@ def _initialise_controls(level1_domains: tuple[Domain, ...]) -> None:
         }
         st.session_state[_COUNT_KEY] = min(1, len(domain_ids))
         st.session_state[_RESULTS_KEY] = ()
+
+    if (
+        st.session_state.get(_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY) != 1
+    ):
+        for level, probability_key in (
+            (2, _LEVEL2_PROBABILITIES_KEY),
+            (3, _LEVEL3_PROBABILITIES_KEY),
+        ):
+            probabilities = st.session_state.get(probability_key, {})
+            if not isinstance(probabilities, dict):
+                probabilities = {}
+            for domain_id in domain_ids:
+                probability = probabilities.get(
+                    domain_id,
+                    _DEFAULT_DESCEND_PROBABILITY,
+                )
+                if probability == _PREVIOUS_DESCEND_PROBABILITY_DEFAULT:
+                    probability = _DEFAULT_DESCEND_PROBABILITY
+                probabilities[domain_id] = probability
+                for suffix in ("slider", "input"):
+                    key = _control_key(domain_id, level, suffix)
+                    if key not in st.session_state:
+                        st.session_state[key] = probability
+                    elif (
+                        st.session_state[key]
+                        == _PREVIOUS_DESCEND_PROBABILITY_DEFAULT
+                    ):
+                        st.session_state[key] = probability
+            st.session_state[probability_key] = probabilities
+        st.session_state[_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY] = 1
 
     if st.session_state.get(_COUNT_DEFAULT_VERSION_KEY) != 1:
         st.session_state[_COUNT_KEY] = min(1, len(domain_ids))
@@ -635,7 +679,20 @@ def _send_category_to_type_answer_generator(
     if entry is not None:
         st.session_state[_TYPE_ANSWER_GROUPS_KEY] = entry.groups
         st.session_state[_TYPE_ANSWER_GENERATED_RESPONSE_KEY] = (
-            serialize_answer_type_groups(entry.groups)
+            serialize_answer_type_groups(
+                entry.groups,
+                category_brief=entry.category_brief,
+                avoid=entry.avoid,
+            )
+        )
+        st.session_state[_TYPE_ANSWER_LEGACY_RESPONSE_KEY] = (
+            not entry.category_brief
+            or not entry.avoid
+            or any(
+                not answer_type.answer_shape
+                for group in entry.groups
+                for answer_type in group.types
+            )
         )
 
 
@@ -643,9 +700,24 @@ def _type_answer_generation_prompt(
     prompt_context: AnswerTypePromptContext | None,
 ) -> str:
     values = {
+        "category_name": (
+            prompt_context.category_name
+            if prompt_context is not None
+            else "{{category_name}}"
+        ),
         "domain_path": (
             prompt_context.domain_path if prompt_context is not None
             else "{{domain_path}}"
+        ),
+        "level1_hierarchy": (
+            prompt_context.level1_hierarchy
+            if prompt_context is not None
+            else "{{level1_hierarchy}}"
+        ),
+        "hierarchy_level": (
+            str(prompt_context.hierarchy_level)
+            if prompt_context is not None
+            else "{{hierarchy_level}}"
         ),
         "ocena": (
             prompt_context.ocena if prompt_context is not None else "{{ocena}}"
@@ -667,6 +739,7 @@ def _reset_type_answer_stage() -> None:
         _TYPE_ANSWER_CATEGORY_CONTEXT_KEY,
         _TYPE_ANSWER_MAIN_CATEGORY_ID_KEY,
         _TYPE_ANSWER_GENERATED_RESPONSE_KEY,
+        _TYPE_ANSWER_LEGACY_RESPONSE_KEY,
         _TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY,
         _TYPE_ANSWER_GROUPS_KEY,
         _TYPE_ANSWER_DRAWS_KEY,
@@ -674,8 +747,7 @@ def _reset_type_answer_stage() -> None:
         _TYPE_ANSWER_LOG_ERROR_KEY,
         _TYPE_ANSWER_SENT_STATUS_KEY,
         _TYPE_ANSWER_GENERATION_ATTEMPTS_KEY,
-        _TYPE_ANSWER_VALIDATION_RETRIES_KEY,
-        _TYPE_ANSWER_VALIDATION_STATUS_KEY,
+        _TYPE_ANSWER_STATUS_KEY,
         f"{_TYPE_ANSWER_KEY_PREFIX}_input_draft",
         f"{_TYPE_ANSWER_KEY_PREFIX}_send_message_pending",
         f"{_TYPE_ANSWER_KEY_PREFIX}_reset_prompt_pending",
@@ -755,7 +827,7 @@ def _render_question_flow_controls(
             try:
                 flow = _current_question_flow(domains)
                 record_id = save_category(
-                    flow.category,
+                    flow.category_name,
                     flow.level_1_hierarchy,
                     flow.questions,
                 )
@@ -954,12 +1026,32 @@ def _render_question_token_summary() -> None:
         f"Reasoning: {display(reasoning_tokens)} (included in output) · "
         f"Usage entries: {len(usage_records)}"
     )
+    render_token_cost_summary(usage_records)
 
 
 def _render_automatic_population(
     domains: tuple[Domain, ...],
     level1_domains: tuple[Domain, ...],
 ) -> None:
+    if (
+        st.session_state.get(
+            _AUTOMATIC_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY
+        )
+        != 1
+    ):
+        for key in (
+            _AUTOMATIC_LEVEL2_PROBABILITY_KEY,
+            _AUTOMATIC_LEVEL3_PROBABILITY_KEY,
+        ):
+            if st.session_state.get(
+                key,
+                _PREVIOUS_DESCEND_PROBABILITY_DEFAULT,
+            ) == _PREVIOUS_DESCEND_PROBABILITY_DEFAULT:
+                st.session_state[key] = _DEFAULT_DESCEND_PROBABILITY
+        st.session_state[
+            _AUTOMATIC_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY
+        ] = 1
+
     labels = {
         "current": "Current manual Level 1 settings",
         "equal": "All equal weights",
@@ -989,7 +1081,7 @@ def _render_automatic_population(
             "Level 2 descent probability",
             min_value=0.0,
             max_value=1.0,
-            value=0.5,
+            value=_DEFAULT_DESCEND_PROBABILITY,
             step=0.01,
             key=_AUTOMATIC_LEVEL2_PROBABILITY_KEY,
         )
@@ -997,7 +1089,7 @@ def _render_automatic_population(
             "Level 3 descent probability",
             min_value=0.0,
             max_value=1.0,
-            value=0.5,
+            value=_DEFAULT_DESCEND_PROBABILITY,
             step=0.01,
             key=_AUTOMATIC_LEVEL3_PROBABILITY_KEY,
         )
@@ -1051,6 +1143,27 @@ def _render_batch_population(
     domains: tuple[Domain, ...],
     level1_domains: tuple[Domain, ...],
 ) -> None:
+    if (
+        st.session_state.get(
+            _BATCH_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY
+        )
+        != 1
+    ):
+        for domain in level1_domains:
+            for key_prefix in (
+                _BATCH_LEVEL2_PROBABILITY_KEY_PREFIX,
+                _BATCH_LEVEL3_PROBABILITY_KEY_PREFIX,
+            ):
+                key = f"{key_prefix}_{domain.domain_id}"
+                if st.session_state.get(
+                    key,
+                    _PREVIOUS_DESCEND_PROBABILITY_DEFAULT,
+                ) == _PREVIOUS_DESCEND_PROBABILITY_DEFAULT:
+                    st.session_state[key] = _DEFAULT_DESCEND_PROBABILITY
+        st.session_state[
+            _BATCH_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY
+        ] = 1
+
     level1_by_id = {
         domain.domain_id: domain for domain in level1_domains
     }
@@ -1483,6 +1596,7 @@ def _render_token_usage_summary(
         f"Reasoning: {display(reasoning_tokens)} (included in output) · "
         f"Usage entries: {len(valid_records)}"
     )
+    render_token_cost_summary(valid_records)
 
 
 def _format_processing_duration(duration: float) -> str:
@@ -1493,6 +1607,7 @@ def _format_processing_duration(duration: float) -> str:
 
 
 def _render_type_answer_generator() -> None:
+    initialize_max_output_token_defaults(_TYPE_ANSWER_SETTINGS_KEY_PREFIX)
     category_context = st.session_state.get(
         _TYPE_ANSWER_CATEGORY_CONTEXT_KEY
     )
@@ -1506,11 +1621,9 @@ def _render_type_answer_generator() -> None:
     log_error = st.session_state.get(_TYPE_ANSWER_LOG_ERROR_KEY)
     if log_error:
         st.warning(log_error)
-    validation_status = st.session_state.get(
-        _TYPE_ANSWER_VALIDATION_STATUS_KEY
-    )
-    if validation_status is not None:
-        status_type, message = validation_status
+    type_status = st.session_state.get(_TYPE_ANSWER_STATUS_KEY)
+    if type_status is not None:
+        status_type, message = type_status
         if status_type == "error":
             st.error(message)
         elif status_type == "warning":
@@ -1545,7 +1658,8 @@ def _render_type_answer_generator() -> None:
                 "",
             ),
             render_chat=lambda _: None,
-            default_max_output_tokens=1000,
+            default_max_output_tokens=1500,
+            default_anthropic_max_output_tokens=1500,
             on_model_context_change=_remember_type_answer_model_context,
             on_update_model_context=_update_type_answer_model_context_version,
         )
@@ -1611,8 +1725,7 @@ def _render_type_answer_generator() -> None:
         st.markdown("**Generated answer-types response**")
         st.code(generated_response, language="json")
         st.info(
-            "Review the model output, then validate, draw five types, and "
-            "send them to the question agents."
+            "Draw five types and send them to the question agents."
         )
 
     _render_type_answer_token_summaries()
@@ -1623,10 +1736,10 @@ def _render_type_answer_generator() -> None:
         and not generation_in_progress
     ):
         st.button(
-            "Validate, draw types, and send",
-            key="vabanque_engine_v2_validate_and_draw_types",
+            "Draw types and send",
+            key="vabanque_engine_v2_draw_and_send_types",
             type="primary",
-            on_click=_validate_and_draw_types,
+            on_click=_draw_and_send_types,
         )
 
     _render_drawn_answer_types()
@@ -1835,6 +1948,7 @@ def _show_type_answer_context_version(
 
 def _queue_type_answer_context_restore(content: str) -> None:
     st.session_state[_TYPE_ANSWER_HISTORY_RESTORE_PENDING_KEY] = content
+    st.rerun()
 
 
 def _request_type_answer_generation() -> None:
@@ -1849,10 +1963,10 @@ def _request_type_answer_generation() -> None:
     _clear_drawn_answer_types()
     _clear_question_flow_results()
     _clear_automatic_population_results()
+    st.session_state[_TYPE_ANSWER_LEGACY_RESPONSE_KEY] = False
     st.session_state[_TYPE_ANSWER_GENERATION_ATTEMPTS_KEY] = 0
-    st.session_state[_TYPE_ANSWER_VALIDATION_RETRIES_KEY] = 0
     st.session_state[_TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY] = True
-    st.session_state.pop(_TYPE_ANSWER_VALIDATION_STATUS_KEY, None)
+    st.session_state.pop(_TYPE_ANSWER_STATUS_KEY, None)
     st.session_state.pop(_TYPE_ANSWER_LOG_ERROR_KEY, None)
     st.session_state.pop(_TYPE_ANSWER_ERROR_KEY, None)
     st.session_state[f"{_TYPE_ANSWER_KEY_PREFIX}_send_message_pending"] = True
@@ -1860,6 +1974,7 @@ def _request_type_answer_generation() -> None:
 
 def _store_generated_answer_type_pool(content: str) -> None:
     st.session_state[_TYPE_ANSWER_GENERATED_RESPONSE_KEY] = content
+    st.session_state[_TYPE_ANSWER_LEGACY_RESPONSE_KEY] = False
     st.session_state[_TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY] = False
     category_context = st.session_state.get(
         _TYPE_ANSWER_CATEGORY_CONTEXT_KEY
@@ -1888,17 +2003,25 @@ def _store_generated_answer_type_pool(content: str) -> None:
         )
 
 
-def _validate_and_draw_types() -> None:
+def _draw_and_send_types() -> None:
     response = st.session_state.get(_TYPE_ANSWER_GENERATED_RESPONSE_KEY)
     if not isinstance(response, str) or not response.strip():
         st.session_state[_TYPE_ANSWER_ERROR_KEY] = (
-            "Generate an answer-type response before validating and drawing."
+            "Generate an answer-type response before drawing types."
         )
         return
     try:
-        pool = parse_generated_answer_type_pool(response)
+        pool = parse_generated_answer_type_pool(
+            response,
+            require_context_fields=not st.session_state.get(
+                _TYPE_ANSWER_LEGACY_RESPONSE_KEY,
+                False,
+            ),
+        )
     except ValueError as error:
-        _schedule_type_answer_retry(error)
+        st.session_state[_TYPE_ANSWER_ERROR_KEY] = (
+            f"Could not draw types from the generated response: {error}"
+        )
         return
 
     category_context = st.session_state.get(
@@ -1913,7 +2036,7 @@ def _validate_and_draw_types() -> None:
         or not main_category_id.strip()
     ):
         st.session_state[_TYPE_ANSWER_ERROR_KEY] = (
-            "Generate and send a category before validating answer types."
+            "Generate and send a category before drawing answer types."
         )
         return
     try:
@@ -1922,11 +2045,13 @@ def _validate_and_draw_types() -> None:
             category_context.domain_path,
             pool.groups,
             _TYPE_DATABASE_PATH,
+            category_brief=pool.category_brief,
+            avoid=pool.avoid,
         )
         draws = draw_answer_types(entry.groups, 5)
     except (OSError, ValueError) as error:
         st.session_state[_TYPE_ANSWER_ERROR_KEY] = (
-            f"Could not save or draw the validated answer types: {error}"
+            f"Could not save or draw the generated answer types: {error}"
         )
         return
 
@@ -1938,78 +2063,34 @@ def _validate_and_draw_types() -> None:
             main_category_id,
             entry.groups,
             draws,
+            category_brief=entry.category_brief,
+            avoid=entry.avoid,
         )
     except (OSError, ValueError, sqlite3.Error) as error:
-        st.session_state[_TYPE_ANSWER_VALIDATION_STATUS_KEY] = (
+        st.session_state[_TYPE_ANSWER_STATUS_KEY] = (
             "error",
-            f"Types were validated and saved, but could not be sent to the "
+            f"Types were drawn and saved, but could not be sent to the "
             f"question agents: {error}",
         )
         return
 
     st.session_state.pop(_TYPE_ANSWER_ERROR_KEY, None)
-    st.session_state[_TYPE_ANSWER_VALIDATION_RETRIES_KEY] = 0
-    st.session_state[_TYPE_ANSWER_VALIDATION_STATUS_KEY] = (
+    st.session_state[_TYPE_ANSWER_STATUS_KEY] = (
         "success",
-        "Types validated, saved, drawn, and sent to the Question Generator.",
+        "Types were drawn, saved, and sent to the Question Generator.",
     )
-
-
-def _schedule_type_answer_retry(error: ValueError) -> bool:
-    retry_count = int(
-        st.session_state.get(_TYPE_ANSWER_VALIDATION_RETRIES_KEY, 0)
-    )
-    if retry_count >= TYPE_ANSWER_VALIDATION_RETRY_LIMIT:
-        st.session_state[_TYPE_ANSWER_VALIDATION_STATUS_KEY] = (
-            "error",
-            "Answer types are still invalid after "
-            f"{TYPE_ANSWER_VALIDATION_RETRY_LIMIT} retries: {error}",
-        )
-        return False
-
-    category_context = st.session_state.get(
-        _TYPE_ANSWER_CATEGORY_CONTEXT_KEY
-    )
-    if not isinstance(category_context, AnswerTypePromptContext):
-        st.session_state[_TYPE_ANSWER_ERROR_KEY] = (
-            "Generate and send a category before retrying answer types."
-        )
-        return False
-
-    retry_count += 1
-    st.session_state[_TYPE_ANSWER_VALIDATION_RETRIES_KEY] = retry_count
-    st.session_state[_TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY] = True
-    st.session_state[_TYPE_ANSWER_VALIDATION_STATUS_KEY] = (
-        "warning",
-        f"Validation failed; requesting retry {retry_count}/"
-        f"{TYPE_ANSWER_VALIDATION_RETRY_LIMIT}: {error}",
-    )
-    draft_key = f"{_TYPE_ANSWER_KEY_PREFIX}_input_draft"
-    st.session_state[draft_key] = (
-        _type_answer_generation_prompt(category_context)
-        + "\n\nPoprzednia odpowiedź nie przeszła walidacji. "
-        + f"Błąd: {error}\n"
-        + "Wygeneruj poprawiony JSON zgodny ze schematem. "
-        + "Zwróć wyłącznie JSON, bez dodatkowego tekstu."
-    )
-    st.session_state.pop(
-        f"{_TYPE_ANSWER_KEY_PREFIX}_reset_prompt_pending",
-        None,
-    )
-    st.session_state[f"{_TYPE_ANSWER_KEY_PREFIX}_send_message_pending"] = True
-    return True
 
 
 def _clear_drawn_answer_types() -> None:
     for key in (
         _TYPE_ANSWER_GENERATED_RESPONSE_KEY,
+        _TYPE_ANSWER_LEGACY_RESPONSE_KEY,
         _TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY,
         _TYPE_ANSWER_GROUPS_KEY,
         _TYPE_ANSWER_DRAWS_KEY,
         _TYPE_ANSWER_ERROR_KEY,
         _TYPE_ANSWER_GENERATION_ATTEMPTS_KEY,
-        _TYPE_ANSWER_VALIDATION_RETRIES_KEY,
-        _TYPE_ANSWER_VALIDATION_STATUS_KEY,
+        _TYPE_ANSWER_STATUS_KEY,
         _TYPE_ANSWER_SENT_STATUS_KEY,
         _TYPE_ANSWER_LOG_ERROR_KEY,
     ):
@@ -2086,6 +2167,13 @@ def _render_type_answer_token_summaries() -> None:
                 if isinstance(reasoning_tokens, int)
                 else None
             ),
+            model=(
+                usage.get("model")
+                if isinstance(usage.get("model"), str)
+                else None
+            ),
+            cached_input_tokens=usage.get("cached_input_tokens"),
+            cache_write_tokens=usage.get("cache_write_tokens"),
         )
 
 

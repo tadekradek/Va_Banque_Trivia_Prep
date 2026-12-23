@@ -55,6 +55,8 @@ _CATEGORY_CONTEXT_KEY = f"{_SETTINGS_KEY_PREFIX}_category_context"
 _MAIN_CATEGORY_ID_KEY = f"{_SETTINGS_KEY_PREFIX}_main_category_id"
 _TYPE_GROUPS_KEY = f"{_SETTINGS_KEY_PREFIX}_type_groups"
 _TYPE_DRAWS_KEY = f"{_SETTINGS_KEY_PREFIX}_type_draws"
+_CATEGORY_BRIEF_KEY = f"{_SETTINGS_KEY_PREFIX}_category_brief"
+_AVOID_KEY = f"{_SETTINGS_KEY_PREFIX}_avoid"
 _CALIBRATIONS_KEY_PREFIX = f"{_SETTINGS_KEY_PREFIX}_calibrations"
 _PREVIOUS_QUESTIONS_KEY_PREFIX = f"{_SETTINGS_KEY_PREFIX}_previous_questions"
 _REPETITIONS_COMPLETED_KEY_PREFIX = (
@@ -80,11 +82,29 @@ _CONTEXT_VERSION_KEY_PREFIX = (
 _PROMPT_HISTORY_DIRECTORY = PROJECT_DIR / ".data"
 
 
+def initialize_max_output_token_defaults(key_prefix: str) -> None:
+    version_key = f"{key_prefix}_max_output_token_default_version"
+    if st.session_state.get(version_key) == 1:
+        return
+
+    for token_setting in ("max_tokens", "anthropic_max_tokens"):
+        for key in (
+            f"{key_prefix}_{token_setting}",
+            f"{key_prefix}_kept_{token_setting}",
+        ):
+            if st.session_state.get(key) == 1200:
+                st.session_state[key] = 1500
+    st.session_state[version_key] = 1
+
+
 def send_types_to_question_generator(
     category_context: AnswerTypePromptContext,
     main_category_id: str,
     groups: tuple[GeneratedAnswerTypeGroup, ...],
     draws: tuple[DrawnAnswerType, ...],
+    *,
+    category_brief: str = "",
+    avoid: tuple[str, ...] = (),
 ) -> None:
     if not main_category_id.strip():
         raise ValueError("A level-1 category ID is required.")
@@ -103,6 +123,8 @@ def send_types_to_question_generator(
     st.session_state[_MAIN_CATEGORY_ID_KEY] = main_category_id
     st.session_state[_TYPE_GROUPS_KEY] = groups
     st.session_state[_TYPE_DRAWS_KEY] = draws
+    st.session_state[_CATEGORY_BRIEF_KEY] = category_brief
+    st.session_state[_AVOID_KEY] = avoid
     st.session_state[_SERIES_ID_KEY] = uuid4().hex
     st.session_state[_PREVIOUS_QUESTIONS_MODE_KEY] = st.session_state.get(
         _PREVIOUS_QUESTIONS_MODE_KEY,
@@ -139,6 +161,8 @@ def clear_generator_state() -> None:
         _MAIN_CATEGORY_ID_KEY,
         _TYPE_GROUPS_KEY,
         _TYPE_DRAWS_KEY,
+        _CATEGORY_BRIEF_KEY,
+        _AVOID_KEY,
         _SERIES_ID_KEY,
         _ERROR_KEY,
     ):
@@ -165,6 +189,7 @@ def clear_generator_state() -> None:
 
 def render() -> None:
     category_context = st.session_state.get(_CATEGORY_CONTEXT_KEY)
+    initialize_max_output_token_defaults(_SETTINGS_KEY_PREFIX)
     _initialise_model_context()
     with st.expander(
         "Question Generator GPT",
@@ -197,6 +222,7 @@ def render() -> None:
             default_context=st.session_state.get(_DEFAULT_CONTEXT_KEY, ""),
             render_chat=lambda _: None,
             default_max_output_tokens=1500,
+            default_anthropic_max_output_tokens=1500,
             context_instructions_stacked=True,
             on_model_context_change=_remember_model_context,
             on_update_model_context=_update_model_context_version,
@@ -236,7 +262,7 @@ def render() -> None:
         can_generate = has_answer_types and bool(model_context.strip())
         if not has_answer_types:
             st.info(
-                "The five question agents are ready. Validate and send the "
+                "The five question agents are ready. Draw and send the "
                 "answer types above to prepare their prompts."
             )
         elif isinstance(category_context, AnswerTypePromptContext):
@@ -472,6 +498,7 @@ def _show_context_version(version: ModelContextVersion) -> None:
 
 def _queue_context_restore(content: str) -> None:
     st.session_state[_CONTEXT_RESTORE_PENDING_KEY] = content
+    st.rerun()
 
 
 def _refresh_agent_prompts() -> None:
@@ -509,11 +536,20 @@ def _agent_message(question_number: int) -> str:
     calibrations = st.session_state.get(
         _CALIBRATIONS_KEY_PREFIX + f"_{question_number}"
     )
+    category_brief = st.session_state.get(_CATEGORY_BRIEF_KEY, "")
+    avoid = st.session_state.get(_AVOID_KEY, ())
     return build_agent_message(
         question_number,
-        generated_category=context.domain_path,
+        generated_category=context.category_name,
+        hierarchy=context.domain_path,
+        selected_level=context.hierarchy_level,
+        category_brief=(
+            category_brief if isinstance(category_brief, str) else ""
+        ),
+        avoid=avoid if isinstance(avoid, (list, tuple)) else (),
         perspective=draw.group_name,
         answer_type=draw.type,
+        answer_shape=draw.answer_shape,
         calibration_ladders=(
             calibrations
             if isinstance(calibrations, (list, tuple))

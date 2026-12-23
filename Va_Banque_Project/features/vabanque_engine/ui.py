@@ -88,6 +88,7 @@ from shared.config import PROJECT_DIR
 from shared.openai_ui import (
     read_ai_settings,
     render_openai_settings,
+    render_token_cost_summary,
     render_token_usage,
 )
 
@@ -146,6 +147,12 @@ _CALIBRATION_LADDER_ERROR_KEY = (
     "vabanque_engine_calibration_ladder_error"
 )
 _COUNT_DEFAULT_VERSION_KEY = "vabanque_engine_category_count_default_version"
+_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY = (
+    "vabanque_engine_descend_probability_default_version"
+)
+_AUTOMATIC_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY = (
+    "vabanque_engine_automatic_descend_probability_default_version"
+)
 _AGENT_MESSAGE_TEMPLATE_VERSION_KEY = (
     "vabanque_engine_agent_message_template_version"
 )
@@ -295,7 +302,8 @@ _CATEGORY_TWEAKER_DEFAULT_CONTEXT_KEY = (
 _CATEGORY_TWEAKER_CONTEXT_INITIALIZED_KEY = (
     "vabanque_engine_category_tweaker_context_initialized"
 )
-_DEFAULT_DESCEND_PROBABILITY = 0.5
+_PREVIOUS_DESCEND_PROBABILITY_DEFAULT = 0.5
+_DEFAULT_DESCEND_PROBABILITY = 1.0
 
 
 def render() -> None:
@@ -456,7 +464,7 @@ def render() -> None:
             default_instructions="",
             default_context=DEFAULT_QUESTION_GENERATION_CONTEXT,
             render_chat=lambda _: None,
-            default_max_output_tokens=1000,
+            default_max_output_tokens=1200,
             context_instructions_stacked=True,
             on_model_context_change=_remember_model_context,
             on_update_model_context=_update_model_context_version,
@@ -594,6 +602,25 @@ def _render_automatic_population(
     domains: tuple[Domain, ...],
     level1_domains: tuple[Domain, ...],
 ) -> None:
+    if (
+        st.session_state.get(
+            _AUTOMATIC_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY
+        )
+        != 1
+    ):
+        for key in (
+            _AUTOMATIC_POPULATION_LEVEL2_PROBABILITY_KEY,
+            _AUTOMATIC_POPULATION_LEVEL3_PROBABILITY_KEY,
+        ):
+            if st.session_state.get(
+                key,
+                _PREVIOUS_DESCEND_PROBABILITY_DEFAULT,
+            ) == _PREVIOUS_DESCEND_PROBABILITY_DEFAULT:
+                st.session_state[key] = _DEFAULT_DESCEND_PROBABILITY
+        st.session_state[
+            _AUTOMATIC_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY
+        ] = 1
+
     labels = {
         "current": "Current manual Level 1 settings",
         "equal": "All equal weights",
@@ -617,7 +644,7 @@ def _render_automatic_population(
             "Level 2 descent probability",
             min_value=0.0,
             max_value=1.0,
-            value=0.5,
+            value=_DEFAULT_DESCEND_PROBABILITY,
             step=0.01,
             key=_AUTOMATIC_POPULATION_LEVEL2_PROBABILITY_KEY,
         )
@@ -625,7 +652,7 @@ def _render_automatic_population(
             "Level 3 descent probability",
             min_value=0.0,
             max_value=1.0,
-            value=0.5,
+            value=_DEFAULT_DESCEND_PROBABILITY,
             step=0.01,
             key=_AUTOMATIC_POPULATION_LEVEL3_PROBABILITY_KEY,
         )
@@ -708,13 +735,13 @@ def _run_automatic_population(
         level2_probability = float(
             st.session_state.get(
                 _AUTOMATIC_POPULATION_LEVEL2_PROBABILITY_KEY,
-                0.5,
+                _DEFAULT_DESCEND_PROBABILITY,
             )
         )
         level3_probability = float(
             st.session_state.get(
                 _AUTOMATIC_POPULATION_LEVEL3_PROBABILITY_KEY,
-                0.5,
+                _DEFAULT_DESCEND_PROBABILITY,
             )
         )
         generated_category = generate_categories(
@@ -936,6 +963,7 @@ def _run_automatic_chat_request(
         thinking_enabled=settings.thinking_enabled,
     )
     usage = {
+        "model": settings.model,
         **response_statistics(response),
         "output_token_limit": settings.max_output_tokens,
     }
@@ -1132,6 +1160,7 @@ def _initialise_question_generation_defaults() -> None:
         context_was_present = True
         st.session_state[context_key] = pending_context
         st.session_state[_MODEL_CONTEXT_VALUE_KEY] = pending_context
+        st.session_state[_COMMON_CONTEXT_DEFAULT_VERSION_KEY] = 7
         st.session_state[
             f"{_COMMON_SETTINGS_KEY_PREFIX}_context_expanded"
         ] = True
@@ -1667,6 +1696,7 @@ def _queue_model_context_restore(
     restore_pending_key: str = _MODEL_CONTEXT_RESTORE_PENDING_KEY,
 ) -> None:
     st.session_state[restore_pending_key] = content
+    st.rerun()
 
 
 def _question_key_prefix(question_number: int) -> str:
@@ -1977,7 +2007,7 @@ def _render_category_tweaker() -> None:
                 _CATEGORY_TWEAKER_DEFAULT_CONTEXT_KEY
             ],
             render_chat=lambda _: None,
-            default_max_output_tokens=1000,
+            default_max_output_tokens=1200,
             context_instructions_stacked=True,
             on_model_context_change=_remember_category_tweaker_model_context,
             on_update_model_context=(
@@ -2236,7 +2266,7 @@ def _render_type_answer_generator() -> None:
                 _TYPE_ANSWER_DEFAULT_CONTEXT_KEY
             ],
             render_chat=lambda _: None,
-            default_max_output_tokens=1000,
+            default_max_output_tokens=1200,
             context_instructions_stacked=True,
             on_model_context_change=_remember_type_answer_model_context,
             on_update_model_context=_update_type_answer_model_context_version,
@@ -2370,6 +2400,13 @@ def _render_conversation_token_summaries(key_prefix: str) -> None:
                 if isinstance(reasoning_tokens, int)
                 else None
             ),
+            model=(
+                usage.get("model")
+                if isinstance(usage.get("model"), str)
+                else None
+            ),
+            cached_input_tokens=usage.get("cached_input_tokens"),
+            cache_write_tokens=usage.get("cache_write_tokens"),
         )
 
 
@@ -2433,6 +2470,7 @@ def _render_category_token_summary(
         f"(included in output) · "
         f"Usage entries: {len(usage_records)}"
     )
+    render_token_cost_summary(usage_records)
 
 
 def _render_drawn_answer_types() -> None:
@@ -2670,6 +2708,36 @@ def _initialise_controls(level1_domains: tuple[Domain, ...]) -> None:
         }
         st.session_state[_COUNT_KEY] = min(1, len(domain_ids))
         st.session_state[_RESULTS_KEY] = ()
+
+    if (
+        st.session_state.get(_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY) != 1
+    ):
+        for level, probability_key in (
+            (2, _LEVEL2_PROBABILITIES_KEY),
+            (3, _LEVEL3_PROBABILITIES_KEY),
+        ):
+            probabilities = st.session_state.get(probability_key, {})
+            if not isinstance(probabilities, dict):
+                probabilities = {}
+            for domain_id in domain_ids:
+                probability = probabilities.get(
+                    domain_id,
+                    _DEFAULT_DESCEND_PROBABILITY,
+                )
+                if probability == _PREVIOUS_DESCEND_PROBABILITY_DEFAULT:
+                    probability = _DEFAULT_DESCEND_PROBABILITY
+                probabilities[domain_id] = probability
+                for suffix in ("slider", "input"):
+                    key = _control_key(domain_id, level, suffix)
+                    if key not in st.session_state:
+                        st.session_state[key] = probability
+                    elif (
+                        st.session_state[key]
+                        == _PREVIOUS_DESCEND_PROBABILITY_DEFAULT
+                    ):
+                        st.session_state[key] = probability
+            st.session_state[probability_key] = probabilities
+        st.session_state[_DESCEND_PROBABILITY_DEFAULT_VERSION_KEY] = 1
 
     if st.session_state.get(_COUNT_DEFAULT_VERSION_KEY) != 1:
         st.session_state[_COUNT_KEY] = min(1, len(domain_ids))

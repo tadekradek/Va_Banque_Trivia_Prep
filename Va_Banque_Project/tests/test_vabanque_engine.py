@@ -609,6 +609,20 @@ def test_vabanque_engine_page_generates_categories(monkeypatch, tmp_path):
         "A02": 0.2,
         "B01": 0.4,
     }
+    assert app.session_state["vabanque_engine_level2_probabilities"]["A"] == 1.0
+    assert app.session_state["vabanque_engine_level3_probabilities"]["A"] == 1.0
+    assert next(
+        slider
+        for slider in app.slider
+        if slider.key
+        == "vabanque_engine_automatic_population_level2_probability"
+    ).value == 1.0
+    assert next(
+        slider
+        for slider in app.slider
+        if slider.key
+        == "vabanque_engine_automatic_population_level3_probability"
+    ).value == 1.0
 
     category_a_weight = next(
         number_input

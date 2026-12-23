@@ -122,3 +122,4 @@ def _run_application() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(_run_application())
+

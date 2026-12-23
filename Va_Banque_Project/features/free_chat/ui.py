@@ -31,7 +31,7 @@ from shared.openai_ui import (
 )
 
 
-_FREE_CHAT_MAX_OUTPUT_TOKENS = 1000
+_FREE_CHAT_MAX_OUTPUT_TOKENS = 1200
 
 
 @dataclass(frozen=True)
@@ -219,6 +219,17 @@ def render(
                             output_tokens=usage["output_tokens"],
                             output_token_limit=usage["output_token_limit"],
                             reasoning_tokens=usage["reasoning_tokens"],
+                            model=(
+                                usage.get("model")
+                                if isinstance(usage.get("model"), str)
+                                else None
+                            ),
+                            cached_input_tokens=usage.get(
+                                "cached_input_tokens"
+                            ),
+                            cache_write_tokens=usage.get(
+                                "cache_write_tokens"
+                            ),
                         )
 
         if default_prompt is None:
@@ -355,6 +366,7 @@ def render(
 
     stats = response_statistics(response)
     usage = {
+        "model": model,
         **stats,
         "output_token_limit": max_tokens,
     }

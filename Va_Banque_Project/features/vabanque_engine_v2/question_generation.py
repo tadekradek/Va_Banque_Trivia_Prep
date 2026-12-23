@@ -11,53 +11,120 @@ from features.vabanque_engine_v2.config import PREVIOUS_QUESTIONS_MODES
 
 QUESTION_DIFFICULTY_TEXT = (
     "Poziom trudności: 1/5 – najbardziej podstawowe, powszechnie znane "
-    "informacje z kategorii; odpowiedź oczywista dla przeciętnego uczestnika "
-    "teleturnieju z podstawową wiedzą ogólną. Unikaj wiedzy specjalistycznej.",
-    "Poziom trudności: 2/5 – dobrze znane informacje z kategorii; odpowiedź "
-    "znana większości osób z dobrą wiedzą ogólną, ale nie tak oczywista jak "
-    "na poziomie 1. Wybieraj znane encje lub popularne fakty, unikaj wiedzy "
-    "specjalistycznej.",
+    "informacje; odpowiedź zna każdy dorosły Polak, także osoba, która "
+    "tematem się nie interesuje. Wybieraj najsłynniejszą encję z kategorii "
+    "i jej najsłynniejszy fakt. Jeden wyraźny trop w wskazówce jest dozwolony.",
+    "Poziom trudności: 2/5 – dobrze znane informacje; odpowiedź zna "
+    "większość osób z dobrą wiedzą ogólną, nawet bez zainteresowania tematem. "
+    "Wybieraj znane encje i popularne fakty. Jeden wyraźny trop w wskazówce "
+    "jest dozwolony.",
     "Poziom trudności: 3/5 – średni poziom teleturniejowy; odpowiedź zna "
-    "osoba, która regularnie ogląda teleturnieje lub interesuje się tematem. "
-    "Wybieraj encje lub fakty znane tylko częściowo, ale bez wiedzy "
-    "specjalistycznej.",
-    "Poziom trudności: 4/5 – trudniejszy poziom; odpowiedź zna osoba dobrze "
-    "obeznana z dziedziną, ale nadal w zasięgu erudyty. Wybieraj mniej "
-    "oczywiste encje lub mniej znane fakty o znanych encjach, bez wiedzy "
-    "akademickiej i niszowej.",
+    "osoba, która regularnie ogląda teleturnieje lub interesuje się tematem "
+    "rekreacyjnie. Wybieraj encje rozpoznawalne, ale nie pierwsze z brzegu, "
+    "albo mniej oczywisty fakt o bardzo znanej encji.",
+    "Poziom trudności: 4/5 – trudniejszy poziom; odpowiedź zna osoba "
+    "zorientowana w temacie (zaangażowany kibic, czytelnik, hobbysta) oraz "
+    "erudyta. Wybieraj mniej oczywisty fakt o znanej encji albo encję znaną "
+    "z mediów głównego nurtu, ale rzadziej wspominaną.",
     "Poziom trudności: 5/5 – pytania dla doświadczonych graczy "
-    "teleturniejowych; mniej oczywista encja lub fakt, który zna tylko ktoś "
-    "bardzo dobrze obeznany z kategorią. Nadal musi być możliwy do znania "
-    "przez erudytę: bez wiedzy specjalistycznej, akademickiej i nadmiernie "
-    "niszowej.",
+    "teleturniejowych. Trudność buduj głównie przez mniej oczywisty fakt o "
+    "znanej encji, a nie przez encję niszową. Encja i fakt muszą nadal "
+    "pochodzić z wiedzy dostępnej w mediach ogólnych, szkole lub popkulturze, "
+    "a nie ze środowiska danej dziedziny.",
 )
+
+DEPTH_TEXT = {
+    1: (
+        "Głębokość 1 (dział główny): Pula encji jest ogromna, więc pełna "
+        "skala 1-5 ma sens. Pytaj o kanon całego działu (największe epoki, "
+        "dzieła, postacie, pojęcia), a nie o jego poddziedziny. Poziom 5 to "
+        "nadal fakt z kanonu, tylko mniej oczywisty."
+    ),
+    2: (
+        "Głębokość 2 (poddziedzina): Zakres jest węższy, ale szczegółowość "
+        "pytań taka sama jak na głębokości 1. Pytaj o główne, powszechnie "
+        "znane zagadnienia poddziedziny (kiedy i gdzie raczej niż kto i jak "
+        "dowodził). Trudność podnoś wyborem mniej oczywistego faktu, nie "
+        "niszowej encji."
+    ),
+    3: (
+        "Głębokość 3 (wąski wycinek): Skala trudności działa tak samo jak "
+        "w szerokich kategoriach: 5/5 ma być równie trudne dla widza jak "
+        "piątka w każdej innej kategorii. W wąskim wycinku trudność budujesz "
+        "głównie przez mniej oczywisty fakt o znanej encji, a nie przez "
+        "encję znaną tylko środowisku. Nigdy nie schodź do drugiego planu "
+        "(trenerzy, sędziowie, działacze), szczegółów jednej walki, meczu "
+        "lub edycji ani do pytań wymagających znajomości dwóch encji naraz, "
+        "na żadnym poziomie. Jeśli kategoria ma mało znanych encji, "
+        "wyczerpuj je faktami o rosnącym stopniu trudności zamiast sięgać "
+        "po niszowe."
+    ),
+}
 
 
 def build_agent_message(
     question_number: int,
     *,
     generated_category: str,
+    hierarchy: str,
+    selected_level: int,
+    category_brief: str,
+    avoid: Sequence[str],
     perspective: str | None,
     answer_type: str,
+    answer_shape: str,
     calibration_ladders: Sequence[CalibrationReference] | None,
     previous_questions: Sequence[object] = (),
     previous_questions_mode: str = "answers_only",
 ) -> str:
     if not 1 <= question_number <= len(QUESTION_DIFFICULTY_TEXT):
         raise ValueError("Question number must be from 1 to 5.")
-    if not generated_category.strip() or not answer_type.strip():
-        raise ValueError("Category and answer type are required.")
+    if (
+        not generated_category.strip()
+        or not hierarchy.strip()
+        or not answer_type.strip()
+    ):
+        raise ValueError(
+            "Category, hierarchy, and answer type are required."
+        )
+    if selected_level not in (1, 2, 3):
+        raise ValueError("Selected category level must be from 1 to 3.")
+    if any(not isinstance(item, str) or not item.strip() for item in avoid):
+        raise ValueError("Avoid items must be non-empty strings.")
     if previous_questions_mode not in PREVIOUS_QUESTIONS_MODES:
         raise ValueError(
             "Previous-questions mode must be 'answers_only' or 'full'."
         )
 
-    lines = [f"Kategoria: {generated_category}"]
+    lines = [
+        f"Kategoria: {generated_category.strip()}",
+        f"Hierarchia: {hierarchy.strip()}",
+        f"Wylosowany poziom: {selected_level}",
+        f"Głębokość: {DEPTH_TEXT[selected_level]}",
+        "Opis kategorii: "
+        + (
+            category_brief.strip()
+            if category_brief.strip()
+            else "brak danych (typ zapisany przed aktualizacją)"
+        ),
+        "Unikaj: "
+        + (
+            "; ".join(item.strip() for item in avoid)
+            if avoid
+            else "brak danych (typ zapisany przed aktualizacją)"
+        ),
+    ]
     if perspective is not None and perspective.strip():
         lines.append(f"Perspektywa: {perspective.strip()}")
     lines.extend(
         (
             f"Typ Odpowiedzi: {answer_type.strip()}",
+            "Kształt odpowiedzi: "
+            + (
+                answer_shape.strip()
+                if answer_shape.strip()
+                else "brak danych (typ zapisany przed aktualizacją)"
+            ),
             QUESTION_DIFFICULTY_TEXT[question_number - 1],
             "",
             "Skala odniesienia (przykłady skali rozpoznawalności, nie wzór stylu):",

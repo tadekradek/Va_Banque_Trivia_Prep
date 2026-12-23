@@ -4,6 +4,7 @@ import pytest
 
 from features.study_assistant.context import build_context
 from services.ai import (
+    calculate_token_cost,
     create_response,
     require_api_key,
     response_citations,
@@ -262,8 +263,65 @@ def test_response_statistics_reports_incomplete_and_missing_usage():
         "incomplete_reason": "max_output_tokens",
         "reasoning_tokens": None,
         "input_tokens": None,
+        "cached_input_tokens": None,
+        "cache_write_tokens": None,
         "output_tokens": None,
     }
+
+
+def test_gpt_6_luna_token_cost_includes_read_and_default_cache_write_rates():
+    cost = calculate_token_cost(
+        model="gpt-6-luna",
+        input_tokens=1000,
+        cached_input_tokens=200,
+        cache_write_tokens=300,
+        output_tokens=400,
+    )
+
+    assert cost is not None
+    assert cost.input_usd == pytest.approx(0.00005)
+    assert cost.cached_input_usd == pytest.approx(0.000002)
+    assert cost.cache_write_usd == pytest.approx(0.0000375)
+    assert cost.output_usd == pytest.approx(0.0002)
+    assert cost.total_usd == pytest.approx(0.0002895)
+
+
+def test_gpt_6_luna_token_cost_uses_long_context_rates_above_threshold():
+    cost = calculate_token_cost(
+        model="gpt-6-luna",
+        input_tokens=272001,
+        cached_input_tokens=0,
+        cache_write_tokens=0,
+        output_tokens=1000,
+    )
+
+    assert cost is not None
+    assert cost.input_usd == pytest.approx(0.0544002)
+    assert cost.output_usd == pytest.approx(0.00075)
+    assert cost.total_usd == pytest.approx(0.0551502)
+
+
+def test_response_statistics_includes_cached_input_and_cache_write_counts():
+    response = SimpleNamespace(
+        status="completed",
+        incomplete_details=None,
+        usage=SimpleNamespace(
+            input_tokens=1000,
+            input_tokens_details=SimpleNamespace(
+                cached_tokens=300,
+                cache_write_tokens=200,
+            ),
+            output_tokens=100,
+            output_tokens_details=None,
+        ),
+    )
+
+    stats = response_statistics(response)
+
+    assert stats["input_tokens"] == 1000
+    assert stats["cached_input_tokens"] == 300
+    assert stats["cache_write_tokens"] == 200
+    assert stats["output_tokens"] == 100
 
 
 def test_each_openai_call_uses_that_responses_token_statistics(monkeypatch):

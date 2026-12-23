@@ -24,9 +24,10 @@
   the original level-1 category, and receives the examples as JSON in its
   difficulty-specific prompt.
   Phase 1 initializes level-1 probabilities proportionally from each root
-  domain's imported `waga` and keeps edited weights and descent probabilities
-  in session state; generation samples unique level-1 domains and conditionally
-  selects level-2 and level-3 descendants. Phase 2 starts from the imported
+  domain's imported `waga`, defaults both descent probabilities to 100%, and
+  keeps edited settings in session state; generation samples unique level-1
+  domains and conditionally selects level-2 and level-3 descendants. Phase 2
+  starts from the imported
   `effective_weight_pct` values and keeps question-type weights session-scoped,
   returning to those defaults for a new app session. Below Phase 2, the page
   renders a Category Tweaker expander, a Type of Answers Generator GPT expander,
@@ -106,28 +107,35 @@
   explicit importer validates the source hierarchy against the V1 domain CSV
   and adds that file's `waga` values as
   `waga_prawdopodobienstwa_wylosowania`; only Level-1 weights initialize from
-  that column. Level-2 and Level-3 descent probabilities remain user-adjustable
-  sliders. After Phase 1, users can send a selected category to the V2 Type of
-  Answers Generator, whose prompt reads `domain_path`, `ocena`, and `rozklad`
-  from the same database. This generator has independent Streamlit state,
+  that column. Level-2 and Level-3 descent probabilities default to 100% in
+  Phase 1, Automatic Population, and batch generation, and remain adjustable.
+  Both V2 AI settings default to 1,500 output tokens. After Phase 1, users can
+  send a selected category to the V2 Type of
+  Answers Generator, whose prompt reads the category leaf, full
+  `domain_path`, Level-1 root, validated hierarchy depth, `ocena`, and
+  `rozklad` from the same database. This generator has independent Streamlit state,
   prompt history, and Model Context version history initialized from the
   repository-root `prompt_b.txt`; it can generate answer-type groups and draw
   five answer types. Sending a category displays a success notification.
-  “Validate and send” checks the returned JSON against the nested group
-  and type schema, requiring positive integer weights that sum to 100 at each
-  level and forms from the 15-value dictionary. Invalid output triggers up to
-  two automatic regeneration attempts with validation feedback. Raw responses,
-  including the model's `analysis` field, are appended to
-  `data/vabanque_engine_v2_type_generation_log.jsonl`; only validated groups
-  are persisted by `domain_id` in the
+  “Draw types and send” parses the returned JSON into the nested group and type
+  schema, requiring a category brief, 2–4 avoidance items, an answer shape
+  for each type, positive integer weights that sum to 100 at each level, and
+  forms from the 15-value dictionary. Invalid output is surfaced without
+  automatic regeneration. Raw responses, including the model's `analysis`
+  field, are appended to
+  `data/vabanque_engine_v2_type_generation_log.jsonl`; validated category
+  metadata and groups are persisted by `domain_id` in the
   app-independent `data/types_db.json` static data file, which Clear generator
   never changes. Validated pools are drawn and sent to the five question
   agents. Their five prompt panels remain visible before types arrive, with
   sending disabled until the category and five draws are available. The five
   V2 question agents share a versioned system-context
   prefix loaded from repository-root `prompt_generatora_pytań.txt`; their
-  dynamic category, perspective, answer type, difficulty, calibration ladder,
-  and previous-question text is sent in each user message. Each agent samples
+  dynamic category leaf, full hierarchy, selected depth, category brief,
+  avoidance items, perspective, answer type and shape, difficulty, calibration
+  ladder, and previous-question text is sent in each user message. Legacy
+  saved answer-type records remain loadable with explicit “no data” prompt
+  values for metadata they predate. Each agent samples
   up to ten unique calibration rows, excluding rows whose mapped root matches
   the current level-1 domain ID and distributing the sample across available
   roots; previous questions
@@ -139,19 +147,22 @@
   unclassified answer types rather than silently assigning them. Clear
   generator clears only the V2 in-progress session data, preserving the
   static type database and prompt/context histories. After Question 5/5
-  finishes, users can save the five clue/answer pairs to the shared V1 saved
-  category SQLite database and CSV export, or generate the horizontal question
-  graph on demand. The V2 graph omits the V1 tweaker stage and includes each
+  finishes, users can save the five clue/answer pairs under the leaf category
+  name in the shared V1 saved-category SQLite database and CSV export, or
+  generate the horizontal question graph on demand. The V2 graph omits the V1
+  tweaker stage and includes each
   question's `Perspektywa` from its agent message alongside category, type,
   clue, and answer. Manual graph output includes accumulated input, output,
   reasoning, and total tokens.
   V2 Automatic Population supports current, equal, default, or random Level-1
-  weights and shared Level-2/3 descent probabilities. It generates and
-  validates answer types, runs the five question agents sequentially with
-  independent calibration samples, saves the category to the shared inventory,
-  and displays its graph, token summary, warnings, and processing time inside
-  its own container. Its run state remains separate from manual agent
-  conversations. The page entry point is `pages/vabanque_engine_v2.py`.
+  weights and Level-2/3 descent probabilities defaulting to 100%. Automatic Population
+  and batch generation parse each generated type response once, draw the types,
+  and proceed without validation retries. They run the five question agents
+  sequentially with independent calibration samples, save categories to the
+  shared inventory, and display their graph, token summary, warnings, and
+  processing time inside their own containers. Their run state remains
+  separate from manual agent conversations. The page entry point is
+  `pages/vabanque_engine_v2.py`.
 - Chemical Elements Table imports the `elements_database.xlsx` workbook into
   `data/databases/elements_database.sqlite3` through its explicit importer.
   The importer preserves worksheet columns, adds verified primary/foreign keys
@@ -164,8 +175,9 @@
   the Minerals tab when the image closes. Bounded image loading and rendering
   are shared through `components/image_display.py`.
 - Flexible GPT uses the shared AI settings with initially blank context and
-  instructions. `services/ai.py` dispatches by model: OpenAI models use the
-  Responses API (`OPENAI_API_KEY`); `claude-haiku-5-5`, the default, uses the
+  instructions. GPT-6 Luna (`gpt-6-luna`) is the default model, with a default
+  maximum output of 1200 tokens. `services/ai.py` dispatches by model: OpenAI
+  models use the Responses API (`OPENAI_API_KEY`); `claude-haiku-5-5` uses the
   Anthropic Messages API (`ANTHROPIC_API_KEY`), mapping instructions to
   `system`, history turns to `messages`, and reasoning level to `thinking` and
   `output_config.effort`. `shared/openai_ui.py` shows Haiku or GPT controls
@@ -188,6 +200,12 @@
   game state so the selected round survives a backend restart. Later rounds
   require six inventory records not used in earlier rounds and use new
   round-qualified question IDs.
+  At the start of rounds 1 and 2, the backend draws one hidden Premia cell
+  uniformly across columns and by the host-configured question-row weights.
+  The host selects the player and validated wager before revealing its clue;
+  the designated player gets the normal answer interval plus the existing
+  warning-sound interval, without opening buzzers. Resolving the wager atomically
+  updates the selected player's score and cancels any pending timeout sound.
   question, scoreboard, and animation pages are static HTML/CSS/JavaScript
   served by FastAPI; each uses a WebSocket for initial state synchronization
   and event-driven updates with reconnection and stale-event protection. Their
@@ -215,8 +233,13 @@
   text. Host font-size settings are persisted in game state and applied only
   by the Animation Display. That display uses selected category names on its
   board and intro, then mirrors only the host-selected clue, expanding it from
-  its board cell without changing game state. Existing three player slots are
-  presented as teams and existing buzzer timing is preserved. Before relying
+  its board cell without changing game state. Premia instead expands and rotates
+  the selected cell into a branded PREMIA! screen, then fades to the clue on
+  host command; the selected player's scoreboard timer and brief volunteer
+  highlight start with the Premia response window. Existing three player slots
+  are presented as teams and existing buzzer timing is preserved. The host
+  controller plays the bundled Premia entrance audio when the hidden cell is
+  selected. Before relying
   on the buzzer in a live game,
   manually press all three keys together, including the Ctrl+Space and
   Ctrl+Enter combinations, and verify default actions are suppressed and only

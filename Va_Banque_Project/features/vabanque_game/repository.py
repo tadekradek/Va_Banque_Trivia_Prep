@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -14,12 +14,16 @@ from uuid import uuid4
 
 from features.vabanque_game.commands import transition_game_state
 from features.vabanque_game.state import (
+    AnimationFontSettings,
+    HostDisplaySettings,
     PLAYER_INDICES,
     PLAYERS,
     GameState,
     QuestionHistoryEntry,
+    animation_font_settings_from_dict,
     game_state_from_dict,
     game_state_to_dict,
+    host_display_settings_from_dict,
     initial_game_state,
     question_for_id,
 )
@@ -32,6 +36,8 @@ DATABASE_PATH = Path(
         str(DATA_DIR / "vabanque_game_state.sqlite3"),
     )
 )
+_DISPLAY_DEFAULTS_VERSION_KEY = "display_size_defaults_version"
+_DISPLAY_DEFAULTS_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -110,6 +116,14 @@ class SQLiteGameRepository:
                 return
 
             connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS game_preferences (
+                    preference_key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL
+                )
+                """
+            )
             tables = {
                 row["name"]
                 for row in connection.execute(
@@ -146,8 +160,122 @@ class SQLiteGameRepository:
                 )
                 """
             )
+            self._migrate_display_defaults(connection)
             connection.commit()
             self._initialized = True
+
+    @staticmethod
+    def _migrate_display_defaults(
+        connection: sqlite3.Connection,
+    ) -> None:
+        row = connection.execute(
+            """
+            SELECT value_json FROM game_preferences
+            WHERE preference_key = ?
+            """,
+            (_DISPLAY_DEFAULTS_VERSION_KEY,),
+        ).fetchone()
+        if row is not None and row["value_json"] == str(
+            _DISPLAY_DEFAULTS_VERSION
+        ):
+            return
+
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO game_preferences (
+                preference_key, value_json
+            ) VALUES ('animation_font_defaults_px', ?)
+            """,
+            (json.dumps(asdict(AnimationFontSettings())),),
+        )
+        connection.execute(
+            """
+            DELETE FROM game_preferences
+            WHERE preference_key = 'animation_font_defaults'
+            """
+        )
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO game_preferences (
+                preference_key, value_json
+            ) VALUES ('host_display_defaults_px', ?)
+            """,
+            (json.dumps(asdict(HostDisplaySettings())),),
+        )
+        connection.execute(
+            """
+            INSERT OR REPLACE INTO game_preferences (
+                preference_key, value_json
+            ) VALUES (?, ?)
+            """,
+            (
+                _DISPLAY_DEFAULTS_VERSION_KEY,
+                str(_DISPLAY_DEFAULTS_VERSION),
+            ),
+        )
+
+    def _load_animation_font_defaults(
+        self,
+        connection: sqlite3.Connection,
+    ) -> AnimationFontSettings:
+        row = connection.execute(
+            """
+            SELECT value_json FROM game_preferences
+            WHERE preference_key = 'animation_font_defaults_px'
+            """
+        ).fetchone()
+        unit = "px_at_1920"
+        if row is None:
+            row = connection.execute(
+                """
+                SELECT value_json FROM game_preferences
+                WHERE preference_key = 'animation_font_defaults'
+                """
+            ).fetchone()
+            unit = "percent"
+        if row is None:
+            return AnimationFontSettings()
+        try:
+            value = json.loads(row["value_json"])
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                "Saved Vabanque animation font defaults are invalid JSON."
+            ) from error
+        return animation_font_settings_from_dict(value, unit=unit)
+
+    def _load_host_display_defaults(
+        self,
+        connection: sqlite3.Connection,
+    ) -> HostDisplaySettings:
+        row = connection.execute(
+            """
+            SELECT value_json FROM game_preferences
+            WHERE preference_key = 'host_display_defaults_px'
+            """
+        ).fetchone()
+        if row is None:
+            return HostDisplaySettings()
+        try:
+            value = json.loads(row["value_json"])
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                "Saved Vabanque host display defaults are invalid JSON."
+            ) from error
+        return host_display_settings_from_dict(value)
+
+    def _initial_game_state(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        state_version: int = 0,
+    ) -> GameState:
+        return initial_game_state(
+            state_version=state_version,
+            animation_font_settings=self._load_animation_font_defaults(
+                connection
+            ),
+            host_display_settings=self._load_host_display_defaults(connection),
+        )
 
     def _migrate_legacy_table(self, connection: sqlite3.Connection) -> None:
         legacy_row = connection.execute(
@@ -156,7 +284,7 @@ class SQLiteGameRepository:
         migrated_state = (
             self._legacy_state(legacy_row)
             if legacy_row is not None
-            else initial_game_state()
+            else self._initial_game_state(connection)
         )
         legacy_app_run_id = (
             str(legacy_row["app_run_id"])
@@ -334,7 +462,7 @@ class SQLiteGameRepository:
                 "SELECT * FROM game_state WHERE id = 1"
             ).fetchone()
             if row is None:
-                state = initial_game_state()
+                state = self._initial_game_state(connection)
                 connection.execute(
                     """
                     INSERT INTO game_state (
@@ -352,7 +480,8 @@ class SQLiteGameRepository:
                 state = self._state_from_row(row)
                 stored_run_id = str(row["app_run_id"])
                 if app_run_id and stored_run_id != app_run_id:
-                    state = initial_game_state(
+                    state = self._initial_game_state(
+                        connection,
                         state_version=state.state_version + 1
                     )
                     event = self._make_event(
@@ -430,9 +559,36 @@ class SQLiteGameRepository:
                 return CommandResult(current_state, None)
 
             next_state, event_type = transition
-            if next_state == current_state:
+            save_display_defaults = command_type in {
+                "SAVE_ANIMATION_FONT_DEFAULTS",
+                "SAVE_DISPLAY_DEFAULTS",
+            }
+            if next_state == current_state and not save_display_defaults:
                 connection.commit()
                 return CommandResult(current_state, None)
+            if save_display_defaults:
+                connection.execute(
+                    """
+                    INSERT OR REPLACE INTO game_preferences (
+                        preference_key, value_json
+                    ) VALUES ('animation_font_defaults_px', ?)
+                    """,
+                    (
+                        json.dumps(
+                            game_state_to_dict(next_state)[
+                                "animation_font_settings"
+                            ]
+                        ),
+                    ),
+                )
+                connection.execute(
+                    """
+                    INSERT OR REPLACE INTO game_preferences (
+                        preference_key, value_json
+                    ) VALUES ('host_display_defaults_px', ?)
+                    """,
+                    (json.dumps(asdict(next_state.host_display_settings)),),
+                )
             next_state = replace(
                 next_state,
                 state_version=current_state.state_version + 1,

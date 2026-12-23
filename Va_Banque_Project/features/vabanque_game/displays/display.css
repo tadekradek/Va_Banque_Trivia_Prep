@@ -169,11 +169,11 @@ body.animation-display .board-intro-panel {
     inset 0 0 90px #02081799,
     0 0 34px #00000099;
   text-align: center;
-  transform: translateX(0);
+  transform: translate3d(0, 0, 0);
 }
 
 body.animation-display #board-intro-next {
-  transform: translateX(100%);
+  transform: translate3d(100%, 0, 0);
 }
 
 .board-intro-content {
@@ -229,6 +229,7 @@ body.animation-display .board-intro-category {
 }
 
 body.animation-display .board-intro-panel h1 {
+  will-change: opacity, transform;
   transition:
     opacity 1650ms ease,
     transform 1650ms ease;
@@ -249,6 +250,7 @@ body.animation-display .board-intro-panel.is-category .board-intro-category {
 }
 
 body.animation-display .board-intro.is-pushing .board-intro-panel {
+  will-change: transform;
   transition: transform 1400ms cubic-bezier(0.2, 0.75, 0.25, 1);
 }
 
@@ -364,7 +366,8 @@ body.animation-display .board-question {
 body.animation-display .selected-question {
   z-index: 6;
   padding: clamp(2rem, 7vw, 8rem);
-  overflow: auto;
+  overflow-x: hidden;
+  overflow-y: auto;
   border: 9px solid #10142c;
   background:
     radial-gradient(circle at 8% 12%, #cbdcff 1px, transparent 1.6px),
@@ -402,6 +405,111 @@ body.animation-display .selected-question.is-popping {
   to {
     transform: scale(1, 1);
     border-radius: 0;
+  }
+}
+
+body.animation-display .selected-question.is-premia {
+  align-items: safe center;
+  justify-content: safe center;
+  border-color: #e8c879;
+  background:
+    radial-gradient(circle at 8% 12%, #d7e5ff 1px, transparent 1.6px),
+    radial-gradient(circle at 19% 46%, #9dbbff 1px, transparent 1.7px),
+    radial-gradient(circle at 28% 22%, #d8e5ff 1px, transparent 1.5px),
+    radial-gradient(circle at 39% 78%, #b8ceff 1px, transparent 1.7px),
+    radial-gradient(circle at 52% 18%, #d8e5ff 1px, transparent 1.6px),
+    radial-gradient(circle at 64% 57%, #a9c5ff 1px, transparent 1.7px),
+    radial-gradient(circle at 76% 30%, #e0eaff 1px, transparent 1.5px),
+    radial-gradient(circle at 88% 73%, #b4caff 1px, transparent 1.7px),
+    radial-gradient(ellipse at 46% 34%, #255bce 0%, #123a9c 45%, #07183f 100%);
+}
+
+body.animation-display .selected-question.is-premia.is-popping {
+  will-change: transform;
+  animation: animation-premia-pop 1800ms
+    cubic-bezier(0.2, 0.75, 0.25, 1) 700ms both;
+}
+
+@keyframes animation-premia-pop {
+  from {
+    transform:
+      perspective(1200px)
+      scale(
+        var(--question-pop-scale-x, 0.16),
+        var(--question-pop-scale-y, 0.16)
+      )
+      rotateX(0deg);
+  }
+  to {
+    transform: perspective(1200px) scale(1, 1) rotateX(720deg);
+  }
+}
+
+body.animation-display .premia-title {
+  color: #fff3bd;
+  font-family: "Arial Black", Arial, Helvetica, sans-serif;
+  font-size: clamp(4rem, 19vw, 17rem);
+  font-weight: 900;
+  letter-spacing: 0.045em;
+  line-height: 1;
+  text-shadow:
+    0 2px 0 #84602b,
+    0 5px 0 #503716,
+    0 0 18px #fff2bd,
+    0 0 44px #e8b84f,
+    0 0 90px #6aa9ff;
+  -webkit-text-stroke: 2px #31466f;
+  transition:
+    opacity 350ms ease,
+    filter 350ms ease,
+    transform 350ms ease;
+}
+
+body.animation-display .selected-question.is-premia .premia-title {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+body.animation-display .premia-title.is-fading {
+  opacity: 0;
+  filter: blur(14px);
+  transform: scale(1.08);
+}
+
+body.animation-display .selected-question.is-premia .question-copy {
+  width: 100%;
+  opacity: 0;
+  text-align: center;
+}
+
+body.animation-display
+  .selected-question.is-premia.premia-question-revealed
+  .question-copy {
+  animation:
+    animation-premia-question-reveal 425ms ease-out both,
+    animation-premia-question-deblur 142ms ease-out both;
+}
+
+@keyframes animation-premia-question-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(1.2rem) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes animation-premia-question-deblur {
+  from {
+    filter: blur(10px);
+  }
+  to {
+    filter: blur(0);
   }
 }
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
+import math
 import re
 from typing import Literal, cast
 
@@ -12,9 +13,29 @@ BUZZ_SECONDS = 4.5
 ANSWER_SECONDS = 5.0
 SOUND_DURATION_SECONDS = 33 * 1152 / 44100
 PLAYER_INDICES = (0, 1, 2)
-ANIMATION_FONT_SCALE_MIN = 50
-ANIMATION_FONT_SCALE_MAX = 200
-ANIMATION_FONT_SCALE_STEP = 5
+PREMIA_ROW_DEFAULT_WEIGHTS = (0.03, 0.07, 0.30, 0.40, 0.20)
+PREMIA_MINIMUM_WAGERS = {1: 500, 2: 1000}
+ANIMATION_FONT_SIZE_REFERENCE_WIDTH_PX = 1920
+ANIMATION_FONT_SIZE_BASE_PX = {
+    "opening_title": 240,
+    "sliding_title": 60,
+    "sliding_category": 32,
+    "board_values": 80,
+    "board_categories": 32,
+    "selected_question": 32,
+}
+ANIMATION_FONT_SIZE_MIN_SCALE = 0.5
+ANIMATION_FONT_SIZE_MAX_SCALE = 4
+ANIMATION_FONT_SIZE_STEP_PX = 1
+ANIMATION_FONT_SETTINGS_UNIT = "px_at_1920"
+HOST_DISPLAY_SIZE_BOUNDS = {
+    "question_cell_height_px": (10, 160),
+    "category_cell_height_px": (10, 160),
+    "category_font_size_px": (8, 100),
+    "question_value_font_size_px": (8, 180),
+    "controller_text_font_size_px": (8, 64),
+}
+HOST_DISPLAY_SIZE_STEP_PX = 1
 BUZZER_KEY_PLAYER_MAP = {
     "ControlLeft": 0,
     "Space": 1,
@@ -25,6 +46,7 @@ GameStatus = Literal["not_started", "active", "finished"]
 GamePhase = Literal["ready", "reading", "buzz_open", "answering", "awaiting_host"]
 BuzzerState = Literal["CLOSED", "OPEN", "LOCKED"]
 AnswerResult = Literal["correct", "incorrect", "no_answer"]
+SoundKind = Literal["timer", "premia"]
 
 
 @dataclass(frozen=True)
@@ -76,17 +98,26 @@ class ScoreChange:
     question_id: str | None
     team_index: int
     delta: int
-    source: Literal["question", "manual"] = "manual"
+    source: Literal["question", "premia", "manual"] = "manual"
 
 
 @dataclass(frozen=True)
 class AnimationFontSettings:
-    opening_title: int = 100
-    sliding_title: int = 100
-    sliding_category: int = 100
-    board_values: int = 100
-    board_categories: int = 100
-    selected_question: int = 100
+    opening_title: int = 314
+    sliding_title: int = 155
+    sliding_category: int = 128
+    board_values: int = 115
+    board_categories: int = 34
+    selected_question: int = 103
+
+
+@dataclass(frozen=True)
+class HostDisplaySettings:
+    question_cell_height_px: int = 42
+    category_cell_height_px: int = 78
+    category_font_size_px: int = 21
+    question_value_font_size_px: int = 56
+    controller_text_font_size_px: int = 17
 
 
 @dataclass(frozen=True)
@@ -120,6 +151,15 @@ class GameState:
     used_category_record_ids: tuple[int, ...] = ()
     score_history: tuple[ScoreChange, ...] = ()
     animation_font_settings: AnimationFontSettings = AnimationFontSettings()
+    host_display_settings: HostDisplaySettings = HostDisplaySettings()
+    premia_question_id: str | None = None
+    premia_row_weights: tuple[float, float, float, float, float] = (
+        PREMIA_ROW_DEFAULT_WEIGHTS
+    )
+    premia_player_index: int | None = None
+    premia_wager: int | None = None
+    premia_resolved: bool = False
+    sound_kind: SoundKind | None = None
 
     @property
     def started(self) -> bool:
@@ -136,6 +176,13 @@ class GameState:
     @property
     def active_question_id(self) -> str | None:
         return self.selected_question_id
+
+    @property
+    def is_premia_question(self) -> bool:
+        return (
+            self.selected_question_id is not None
+            and self.selected_question_id == self.premia_question_id
+        )
 
     @property
     def unused_question_ids(self) -> tuple[str, ...]:
@@ -157,7 +204,22 @@ class GameState:
         return None
 
 
-def initial_game_state(*, state_version: int = 0) -> GameState:
+def premia_wager_limit(game_state: GameState) -> int:
+    if game_state.premia_player_index is None:
+        raise ValueError("Select the Premia player first.")
+    minimum_wager = PREMIA_MINIMUM_WAGERS.get(game_state.current_round, 0)
+    return max(
+        game_state.teams[game_state.premia_player_index].score,
+        minimum_wager,
+    )
+
+
+def initial_game_state(
+    *,
+    state_version: int = 0,
+    animation_font_settings: AnimationFontSettings | None = None,
+    host_display_settings: HostDisplaySettings | None = None,
+) -> GameState:
     return GameState(
         status="not_started",
         game_id=None,
@@ -190,6 +252,12 @@ def initial_game_state(*, state_version: int = 0) -> GameState:
         state_version=state_version,
         quiz_categories=(),
         used_category_record_ids=(),
+        animation_font_settings=(
+            animation_font_settings or AnimationFontSettings()
+        ),
+        host_display_settings=(
+            host_display_settings or HostDisplaySettings()
+        ),
     )
 
 
@@ -291,6 +359,8 @@ def question_for_game_state(
 
 def game_state_to_dict(game_state: GameState) -> dict[str, object]:
     result = asdict(game_state)
+    result["is_premia_question"] = game_state.is_premia_question
+    result["animation_font_settings_unit"] = ANIMATION_FONT_SETTINGS_UNIT
     result["timer_started_at"] = game_state.timer_started_at
     result["teams"] = [asdict(team) for team in game_state.teams]
     result["question_history"] = [
@@ -396,7 +466,26 @@ def _quiz_categories_from_value(
     return tuple(categories)
 
 
-def _animation_font_setting(
+def animation_font_size_bounds(setting_name: str) -> tuple[int, int]:
+    base_size = ANIMATION_FONT_SIZE_BASE_PX.get(setting_name)
+    if base_size is None:
+        raise ValueError(f"Unknown animation font setting {setting_name!r}.")
+    return (
+        round(base_size * ANIMATION_FONT_SIZE_MIN_SCALE),
+        round(base_size * ANIMATION_FONT_SIZE_MAX_SCALE),
+    )
+
+
+def host_display_size_bounds(setting_name: str) -> tuple[int, int]:
+    try:
+        return HOST_DISPLAY_SIZE_BOUNDS[setting_name]
+    except KeyError as error:
+        raise ValueError(
+            f"Unknown host display setting {setting_name!r}."
+        ) from error
+
+
+def _legacy_animation_font_setting(
     values: dict[str, object],
     setting_name: str,
 ) -> int:
@@ -404,13 +493,121 @@ def _animation_font_setting(
     if (
         isinstance(setting, bool)
         or not isinstance(setting, int)
-        or not ANIMATION_FONT_SCALE_MIN <= setting <= ANIMATION_FONT_SCALE_MAX
-        or (setting - ANIMATION_FONT_SCALE_MIN) % ANIMATION_FONT_SCALE_STEP
+        or not 50 <= setting <= 400
+        or (setting - 50) % 5
+    ):
+        raise ValueError(
+            f"Legacy animation font percentage {setting_name!r} is invalid."
+        )
+    return round(
+        ANIMATION_FONT_SIZE_BASE_PX[setting_name] * setting / 100
+    )
+
+
+def _animation_font_setting(
+    values: dict[str, object],
+    setting_name: str,
+    default: int,
+) -> int:
+    setting = values.get(setting_name, default)
+    minimum, maximum = animation_font_size_bounds(setting_name)
+    if (
+        isinstance(setting, bool)
+        or not isinstance(setting, int)
+        or not minimum <= setting <= maximum
     ):
         raise ValueError(
             f"Animation font setting {setting_name!r} is invalid."
         )
     return setting
+
+
+def animation_font_settings_from_dict(
+    value: object,
+    *,
+    unit: str = ANIMATION_FONT_SETTINGS_UNIT,
+) -> AnimationFontSettings:
+    if not isinstance(value, dict):
+        raise ValueError("Vabanque animation font settings must be an object.")
+    if unit == "percent":
+        value = {
+            setting_name: _legacy_animation_font_setting(value, setting_name)
+            for setting_name in ANIMATION_FONT_SIZE_BASE_PX
+        }
+    elif unit != ANIMATION_FONT_SETTINGS_UNIT:
+        raise ValueError("Vabanque animation font settings use an unknown unit.")
+    defaults = AnimationFontSettings()
+    return AnimationFontSettings(
+        opening_title=_animation_font_setting(
+            value,
+            "opening_title",
+            defaults.opening_title,
+        ),
+        sliding_title=_animation_font_setting(
+            value,
+            "sliding_title",
+            defaults.sliding_title,
+        ),
+        sliding_category=_animation_font_setting(
+            value,
+            "sliding_category",
+            defaults.sliding_category,
+        ),
+        board_values=_animation_font_setting(
+            value,
+            "board_values",
+            defaults.board_values,
+        ),
+        board_categories=_animation_font_setting(
+            value,
+            "board_categories",
+            defaults.board_categories,
+        ),
+        selected_question=_animation_font_setting(
+            value,
+            "selected_question",
+            defaults.selected_question,
+        ),
+    )
+
+
+def host_display_settings_from_dict(value: object) -> HostDisplaySettings:
+    if not isinstance(value, dict):
+        raise ValueError("Vabanque host display settings must be an object.")
+    defaults = HostDisplaySettings()
+    setting_values: dict[str, int] = {}
+    for setting_name, default in (
+        ("question_cell_height_px", defaults.question_cell_height_px),
+        ("category_cell_height_px", defaults.category_cell_height_px),
+        ("category_font_size_px", defaults.category_font_size_px),
+        ("question_value_font_size_px", defaults.question_value_font_size_px),
+        (
+            "controller_text_font_size_px",
+            defaults.controller_text_font_size_px,
+        ),
+    ):
+        setting = value.get(setting_name, default)
+        minimum, maximum = host_display_size_bounds(setting_name)
+        if (
+            isinstance(setting, bool)
+            or not isinstance(setting, int)
+            or not minimum <= setting <= maximum
+        ):
+            raise ValueError(
+                f"Host display setting {setting_name!r} is invalid."
+            )
+        setting_values[setting_name] = setting
+    return HostDisplaySettings(
+        question_cell_height_px=setting_values["question_cell_height_px"],
+        category_cell_height_px=setting_values["category_cell_height_px"],
+        category_font_size_px=setting_values["category_font_size_px"],
+        question_value_font_size_px=setting_values[
+            "question_value_font_size_px"
+        ],
+        controller_text_font_size_px=setting_values[
+            "controller_text_font_size_px"
+        ],
+    )
 
 
 def game_state_from_dict(value: dict[str, object]) -> GameState:
@@ -447,33 +644,18 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
     if len(history) != len(raw_history):
         raise ValueError("Vabanque game state contains invalid question history.")
     raw_font_settings = value.get("animation_font_settings", {})
-    if not isinstance(raw_font_settings, dict):
-        raise ValueError("Vabanque animation font settings must be an object.")
-    animation_font_settings = AnimationFontSettings(
-        opening_title=_animation_font_setting(
-            raw_font_settings,
-            "opening_title",
-        ),
-        sliding_title=_animation_font_setting(
-            raw_font_settings,
-            "sliding_title",
-        ),
-        sliding_category=_animation_font_setting(
-            raw_font_settings,
-            "sliding_category",
-        ),
-        board_values=_animation_font_setting(
-            raw_font_settings,
-            "board_values",
-        ),
-        board_categories=_animation_font_setting(
-            raw_font_settings,
-            "board_categories",
-        ),
-        selected_question=_animation_font_setting(
-            raw_font_settings,
-            "selected_question",
-        ),
+    font_settings_unit = value.get(
+        "animation_font_settings_unit",
+        "percent",
+    )
+    if not isinstance(font_settings_unit, str):
+        raise ValueError("Vabanque animation font settings unit is invalid.")
+    animation_font_settings = animation_font_settings_from_dict(
+        raw_font_settings,
+        unit=font_settings_unit,
+    )
+    host_display_settings = host_display_settings_from_dict(
+        value.get("host_display_settings", {})
     )
     raw_score_history = value.get("score_history", [])
     if not isinstance(raw_score_history, list):
@@ -497,7 +679,7 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
             or not isinstance(delta, int)
             or delta == 0
             or not isinstance(source, str)
-            or source not in {"question", "manual"}
+            or source not in {"question", "premia", "manual"}
         ):
             raise ValueError("Vabanque game state contains invalid score history.")
         score_history_entries.append(
@@ -505,7 +687,7 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
                 question_id=question_id,
                 team_index=team_index,
                 delta=delta,
-                source=cast(Literal["question", "manual"], source),
+                source=cast(Literal["question", "premia", "manual"], source),
             )
         )
     quiz_categories = _quiz_categories_from_value(
@@ -533,6 +715,63 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
         category.source_record_id for category in quiz_categories
     }.issubset(used_category_record_ids):
         raise ValueError("Current categories must be marked as used.")
+
+    raw_premia_weights = value.get(
+        "premia_row_weights",
+        list(PREMIA_ROW_DEFAULT_WEIGHTS),
+    )
+    if (
+        not isinstance(raw_premia_weights, (list, tuple))
+        or len(raw_premia_weights) != len(PREMIA_ROW_DEFAULT_WEIGHTS)
+        or any(
+            isinstance(weight, bool)
+            or not isinstance(weight, (int, float))
+            or not math.isfinite(float(weight))
+            or not 0 <= float(weight) <= 1
+            for weight in raw_premia_weights
+        )
+    ):
+        raise ValueError("Premia row weights must contain five values from 0 to 1.")
+    premia_row_weights = tuple(
+        float(weight) for weight in raw_premia_weights
+    )
+    if not math.isclose(
+        sum(premia_row_weights),
+        1.0,
+        rel_tol=0.0,
+        abs_tol=1e-6,
+    ):
+        raise ValueError("Premia row weights must add up to 100%.")
+
+    raw_premia_question_id = value.get("premia_question_id")
+    if raw_premia_question_id is not None and (
+        not isinstance(raw_premia_question_id, str)
+        or not raw_premia_question_id.strip()
+    ):
+        raise ValueError("Premia question ID must be a non-empty string.")
+    raw_premia_player_index = value.get("premia_player_index")
+    if (
+        raw_premia_player_index is not None
+        and (
+            isinstance(raw_premia_player_index, bool)
+            or not isinstance(raw_premia_player_index, int)
+            or raw_premia_player_index not in PLAYER_INDICES
+        )
+    ):
+        raise ValueError("Premia player index must be 0, 1, or 2.")
+    raw_premia_wager = value.get("premia_wager")
+    if (
+        raw_premia_wager is not None
+        and (
+            isinstance(raw_premia_wager, bool)
+            or not isinstance(raw_premia_wager, int)
+            or raw_premia_wager < 1
+        )
+    ):
+        raise ValueError("Premia wager must be a positive whole number.")
+    raw_premia_resolved = value.get("premia_resolved", False)
+    if not isinstance(raw_premia_resolved, bool):
+        raise ValueError("Premia resolution state must be a boolean.")
 
     raw_eligible = value.get("eligible_player_indices", list(PLAYER_INDICES))
     if not isinstance(raw_eligible, list):
@@ -576,6 +815,11 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
         buzzer_state = str(raw_buzzer_state)
     if buzzer_state not in {"CLOSED", "OPEN", "LOCKED"}:
         raise ValueError(f"Unknown Vabanque buzzer state: {buzzer_state}")
+    raw_sound_kind = value.get("sound_kind")
+    if raw_sound_kind is None and value.get("sound_event_id") is not None:
+        raw_sound_kind = "timer"
+    if raw_sound_kind not in {None, "timer", "premia"}:
+        raise ValueError(f"Unknown Vabanque sound kind: {raw_sound_kind}")
 
     return GameState(
         status=cast(GameStatus, raw_status),
@@ -629,6 +873,7 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
             if value.get("sound_event_id") is not None
             else None
         ),
+        sound_kind=cast(SoundKind | None, raw_sound_kind),
         last_answer_result=(
             cast(AnswerResult, value["last_answer_result"])
             if value.get("last_answer_result") is not None
@@ -646,4 +891,13 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
         used_category_record_ids=used_category_record_ids,
         score_history=tuple(score_history_entries),
         animation_font_settings=animation_font_settings,
+        host_display_settings=host_display_settings,
+        premia_question_id=raw_premia_question_id,
+        premia_row_weights=cast(
+            tuple[float, float, float, float, float],
+            premia_row_weights,
+        ),
+        premia_player_index=raw_premia_player_index,
+        premia_wager=raw_premia_wager,
+        premia_resolved=raw_premia_resolved,
     )

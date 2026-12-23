@@ -1,4 +1,4 @@
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 import os
 from typing import Any, Literal, TypedDict
@@ -10,6 +10,22 @@ from openai.types.responses import Response, ResponseInputParam, ToolParam
 
 
 AI_API_ERRORS = (OpenAIAPIError, anthropic.APIError)
+GPT_6_LUNA_MODEL = "gpt-6-luna"
+_GPT_6_LUNA_LONG_CONTEXT_THRESHOLD = 272_000
+_GPT_6_LUNA_PRICES_PER_MILLION_TOKENS = {
+    "short": {
+        "input": 0.10,
+        "cached_input": 0.01,
+        "cache_write": 0.125,
+        "output": 0.50,
+    },
+    "long": {
+        "input": 0.20,
+        "cached_input": 0.02,
+        "cache_write": 0.25,
+        "output": 0.75,
+    },
+}
 
 
 def is_anthropic_model(model: str) -> bool:
@@ -53,6 +69,68 @@ class AnthropicResponse:
     incomplete_details: IncompleteDetails | None
     usage: AnthropicUsage
     output: tuple[()] = ()
+
+
+@dataclass(frozen=True)
+class TokenCost:
+    input_usd: float
+    cached_input_usd: float
+    cache_write_usd: float
+    output_usd: float
+
+    @property
+    def total_usd(self) -> float:
+        return (
+            self.input_usd
+            + self.cached_input_usd
+            + self.cache_write_usd
+            + self.output_usd
+        )
+
+
+def calculate_token_cost(
+    *,
+    model: str | None,
+    input_tokens: object,
+    cached_input_tokens: object,
+    cache_write_tokens: object,
+    output_tokens: object,
+) -> TokenCost | None:
+    """Calculate GPT-6 Luna standard rates, including default 30-minute writes."""
+    counts = (
+        input_tokens,
+        cached_input_tokens,
+        cache_write_tokens,
+        output_tokens,
+    )
+    if model != GPT_6_LUNA_MODEL or any(
+        isinstance(count, bool)
+        or not isinstance(count, int)
+        or count < 0
+        for count in counts
+    ):
+        return None
+
+    input_count = int(input_tokens)
+    cached_count = int(cached_input_tokens)
+    cache_write_count = int(cache_write_tokens)
+    output_count = int(output_tokens)
+    if cached_count + cache_write_count > input_count:
+        return None
+
+    rate_tier = (
+        "long"
+        if input_count > _GPT_6_LUNA_LONG_CONTEXT_THRESHOLD
+        else "short"
+    )
+    prices = _GPT_6_LUNA_PRICES_PER_MILLION_TOKENS[rate_tier]
+    uncached_count = input_count - cached_count - cache_write_count
+    return TokenCost(
+        input_usd=uncached_count * prices["input"] / 1_000_000,
+        cached_input_usd=cached_count * prices["cached_input"] / 1_000_000,
+        cache_write_usd=cache_write_count * prices["cache_write"] / 1_000_000,
+        output_usd=output_count * prices["output"] / 1_000_000,
+    )
 
 
 def create_response(
@@ -188,6 +266,8 @@ class ResponseStatistics(TypedDict):
     incomplete_reason: str | None
     reasoning_tokens: int | None
     input_tokens: int | None
+    cached_input_tokens: int | None
+    cache_write_tokens: int | None
     output_tokens: int | None
 
 
@@ -226,6 +306,7 @@ def response_citations(
 
 def response_statistics(response: object) -> ResponseStatistics:
     usage = getattr(response, "usage", None)
+    input_details = getattr(usage, "input_tokens_details", None)
     output_details = getattr(usage, "output_tokens_details", None)
     incomplete_details = getattr(response, "incomplete_details", None)
     return {
@@ -233,5 +314,18 @@ def response_statistics(response: object) -> ResponseStatistics:
         "incomplete_reason": getattr(incomplete_details, "reason", None),
         "reasoning_tokens": getattr(output_details, "reasoning_tokens", None),
         "input_tokens": getattr(usage, "input_tokens", None),
+        "cached_input_tokens": _usage_detail(input_details, "cached_tokens"),
+        "cache_write_tokens": _usage_detail(
+            input_details,
+            "cache_write_tokens",
+        ),
         "output_tokens": getattr(usage, "output_tokens", None),
     }
+
+
+def _usage_detail(details: object, name: str) -> int | None:
+    if isinstance(details, Mapping):
+        value = details.get(name)
+    else:
+        value = getattr(details, name, None)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None

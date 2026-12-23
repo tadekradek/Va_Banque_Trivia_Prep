@@ -23,36 +23,42 @@
   const ANIMATION_FONT_SIZE_PRESETS = Object.freeze({
     opening_title: {
       cssVariable: "--animation-opening-title-font-size",
+      basePixelSize: 240,
       minimumRem: 4.5,
       preferredVw: 16.5,
       maximumRem: 15,
     },
     sliding_title: {
       cssVariable: "--animation-sliding-title-font-size",
+      basePixelSize: 60,
       minimumRem: 1.125,
       preferredVw: 4.125,
       maximumRem: 3.75,
     },
     sliding_category: {
       cssVariable: "--animation-sliding-category-font-size",
+      basePixelSize: 32,
       minimumRem: 1,
       preferredVw: 3,
       maximumRem: 2,
     },
     board_values: {
       cssVariable: "--animation-board-values-font-size",
+      basePixelSize: 80,
       minimumRem: 2.2,
       preferredVw: 5,
       maximumRem: 5,
     },
     board_categories: {
       cssVariable: "--animation-board-categories-font-size",
+      basePixelSize: 32,
       minimumRem: 1,
       preferredVw: 1.8,
       maximumRem: 2,
     },
     selected_question: {
       cssVariable: "--animation-selected-question-font-size",
+      basePixelSize: 32,
       minimumRem: 1,
       preferredVw: 3,
       maximumRem: 2,
@@ -132,7 +138,11 @@
             state.scoreboard_display_full_screen,
           );
         }
-        renderScoreboard(state, event.type === "PLAYER_BUZZED");
+        renderScoreboard(
+          state,
+          event.type === "PLAYER_BUZZED" ||
+            event.type === "PREMIA_TIME_STARTED",
+        );
       }
       if (display === "animation") {
         renderAnimationDisplay(state);
@@ -253,10 +263,14 @@
       for (const [settingName, preset] of Object.entries(
         ANIMATION_FONT_SIZE_PRESETS,
       )) {
-        const percent = settings && settings[settingName];
+        const sizePx = settings && settings[settingName];
+        const minimumPx = preset.basePixelSize * 0.5;
+        const maximumPx = preset.basePixelSize * 4;
         const scale =
-          Number.isInteger(percent) && percent >= 50 && percent <= 200
-            ? percent / 100
+          Number.isInteger(sizePx) &&
+          sizePx >= minimumPx &&
+          sizePx <= maximumPx
+            ? sizePx / preset.basePixelSize
             : 1;
         document.body.style.setProperty(
           preset.cssVariable,
@@ -310,6 +324,8 @@
     const intro = document.getElementById("board-intro");
     const selected = document.getElementById("selected-question");
     const questionId = state.selected_question_id;
+    const isPremia = Boolean(state.is_premia_question);
+    selected.classList.toggle("is-premia", isPremia);
 
     welcome.classList.add("hidden");
     questionScreen.classList.remove("hidden");
@@ -374,9 +390,20 @@
 
     const questionText = document.getElementById("question-text");
     questionText.textContent = state.question_text;
-    questionText.classList.toggle("hidden", !state.question_revealed);
-    document.getElementById("question-feedback").textContent =
-      state.feedback || "";
+    if (isPremia) {
+      const premiaTitle = document.getElementById("premia-title");
+      premiaTitle.classList.remove("hidden");
+      premiaTitle.classList.toggle("is-fading", state.question_revealed);
+      selected.classList.toggle(
+        "premia-question-revealed",
+        state.question_revealed,
+      );
+      questionText.classList.toggle("hidden", !state.question_revealed);
+    } else {
+      document.getElementById("premia-title").classList.add("hidden");
+      selected.classList.remove("premia-question-revealed");
+      questionText.classList.toggle("hidden", !state.question_revealed);
+    }
   }
 
   function hasCompletedBoardIntro(animationId) {
@@ -420,8 +447,8 @@
       intro.classList.remove("is-pushing");
       currentPanel.classList.remove("is-category");
       nextPanel.classList.remove("is-category");
-      currentPanel.style.transform = "translateX(0)";
-      nextPanel.style.transform = "translateX(100%)";
+      currentPanel.style.transform = "translate3d(0, 0, 0)";
+      nextPanel.style.transform = "translate3d(100%, 0, 0)";
       currentPanel.setAttribute("aria-hidden", "false");
       nextPanel.setAttribute("aria-hidden", "true");
       const introTitle = currentPanel.querySelector(".board-intro-title");
@@ -590,7 +617,7 @@
       intro.classList.remove("is-pushing");
       incomingPanel.classList.add("is-resetting");
       incomingPanel.classList.remove("is-category");
-      incomingPanel.style.transform = "translateX(100%)";
+      incomingPanel.style.transform = "translate3d(100%, 0, 0)";
       incomingPanel.querySelector(".board-intro-title").setAttribute(
         "aria-hidden",
         "false",
@@ -606,8 +633,8 @@
       incomingPanel.classList.remove("is-resetting");
       intro.classList.add("is-pushing");
       void currentPanel.offsetWidth;
-      currentPanel.style.transform = "translateX(-100%)";
-      incomingPanel.style.transform = "translateX(0)";
+      currentPanel.style.transform = "translate3d(-100%, 0, 0)";
+      incomingPanel.style.transform = "translate3d(0, 0, 0)";
       await delay(INTRO_COVER_DURATION_MS);
       if (!introIsCurrent(gameId, runToken)) return;
       intro.classList.remove("is-pushing");

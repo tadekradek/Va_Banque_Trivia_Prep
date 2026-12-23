@@ -463,6 +463,15 @@ def _render_song_chat(
                             max_tokens,
                         ),
                         reasoning_tokens=usage.get("reasoning_tokens"),
+                        model=(
+                            usage.get("model")
+                            if isinstance(usage.get("model"), str)
+                            else None
+                        ),
+                        cached_input_tokens=usage.get(
+                            "cached_input_tokens"
+                        ),
+                        cache_write_tokens=usage.get("cache_write_tokens"),
                     )
 
         question = st.chat_input(
@@ -538,6 +547,9 @@ def _render_song_chat(
         output_tokens=stats["output_tokens"],
         output_token_limit=max_tokens,
         reasoning_tokens=stats["reasoning_tokens"],
+        model=model,
+        cached_input_tokens=stats["cached_input_tokens"],
+        cache_write_tokens=stats["cache_write_tokens"],
     )
     if stats["status"] != "completed":
         st.error(
@@ -556,7 +568,11 @@ def _render_song_chat(
             {
                 "role": "assistant",
                 "content": answer,
-                "usage": {**stats, "output_token_limit": max_tokens},
+                "usage": {
+                    "model": model,
+                    **stats,
+                    "output_token_limit": max_tokens,
+                },
             },
         ]
     )

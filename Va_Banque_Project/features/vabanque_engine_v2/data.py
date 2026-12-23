@@ -35,6 +35,18 @@ class AnswerTypePromptContext:
     ocena: str
     rozklad: str
 
+    @property
+    def category_name(self) -> str:
+        return self.domain_path.rsplit(">", 1)[-1].strip()
+
+    @property
+    def level1_hierarchy(self) -> str:
+        return self.domain_path.split(">", 1)[0].strip()
+
+    @property
+    def hierarchy_level(self) -> int:
+        return len(self.domain_path.split(">"))
+
 
 def phase1_database_is_current(
     source_path: Path = SOURCE_PATH,
@@ -237,7 +249,13 @@ def load_answer_type_prompt_context(
             str(row[1])
             for row in connection.execute("PRAGMA table_info(records)")
         }
-        required_columns = {"domain_id", "domain_path", "ocena", "rozklad"}
+        required_columns = {
+            "domain_id",
+            "domain_path",
+            "hierarchy_level",
+            "ocena",
+            "rozklad",
+        }
         missing_columns = required_columns - columns
         if missing_columns:
             raise ValueError(
@@ -246,7 +264,7 @@ def load_answer_type_prompt_context(
             )
         row = connection.execute(
             """
-            SELECT domain_id, domain_path, ocena, rozklad
+            SELECT domain_id, domain_path, ocena, rozklad, hierarchy_level
             FROM records
             WHERE domain_id = ?
             """,
@@ -258,13 +276,29 @@ def load_answer_type_prompt_context(
             f"V2 category {domain_id!r} was not found in the distribution "
             "database."
         )
+    domain_id, domain_path, ocena, rozklad, raw_level = row
     values = tuple(
         str("" if value is None else value).strip()
-        for value in row
+        for value in (domain_id, domain_path, ocena, rozklad)
     )
     if any(not value for value in values):
         raise ValueError(
             f"V2 category {domain_id!r} is missing answer-type prompt data."
+        )
+    path_parts = tuple(part.strip() for part in values[1].split(">"))
+    try:
+        hierarchy_level = int(raw_level)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            f"V2 category {domain_id!r} has an invalid hierarchy level."
+        ) from error
+    if (
+        hierarchy_level not in {1, 2, 3}
+        or hierarchy_level != len(path_parts)
+        or any(not part for part in path_parts)
+    ):
+        raise ValueError(
+            f"V2 category {domain_id!r} has an inconsistent hierarchy path."
         )
     return AnswerTypePromptContext(*values)
 

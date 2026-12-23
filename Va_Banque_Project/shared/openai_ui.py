@@ -4,7 +4,12 @@ from typing import Any, Literal
 
 import streamlit as st
 
-from services.ai import is_anthropic_model
+from services.ai import (
+    GPT_6_LUNA_MODEL,
+    TokenCost,
+    calculate_token_cost,
+    is_anthropic_model,
+)
 from shared.config import (
     ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS,
     DEFAULT_HISTORY_TURNS,
@@ -129,6 +134,19 @@ def _render_effort(
     )
 
 
+def _remember_agent_context(
+    context_key: str,
+    context_value_key: str,
+    on_model_context_change: Callable[[], None] | None,
+) -> None:
+    st.session_state[context_value_key] = st.session_state.get(
+        context_key,
+        "",
+    )
+    if on_model_context_change is not None:
+        on_model_context_change()
+
+
 def render_openai_settings(
     *,
     key_prefix: str,
@@ -136,6 +154,7 @@ def render_openai_settings(
     default_context: str,
     render_chat: Callable[[int], str | None],
     default_max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    default_anthropic_max_output_tokens: int | None = None,
     show_model_context: bool = True,
     instructions_expanded: bool = False,
     context_instructions_stacked: bool = False,
@@ -153,7 +172,13 @@ def render_openai_settings(
         )
         if is_anthropic_model(model):
             max_tokens = _render_max_tokens(
-                key_prefix, "anthropic_max_tokens", ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS
+                key_prefix,
+                "anthropic_max_tokens",
+                (
+                    default_anthropic_max_output_tokens
+                    if default_anthropic_max_output_tokens is not None
+                    else ANTHROPIC_DEFAULT_MAX_OUTPUT_TOKENS
+                ),
             )
             reasoning_effort = _render_effort(
                 key_prefix,
@@ -243,13 +268,21 @@ def render_agent_context_settings(
     on_update_model_context: Callable[[], None] | None = None,
 ) -> tuple[str, str]:
     context_key = f"{key_prefix}_model_context"
+    context_value_key = f"{key_prefix}_model_context_value"
     instructions_key = f"{key_prefix}_instructions"
 
     if show_model_context:
-        st.session_state.setdefault(context_key, default_context)
+        if context_key not in st.session_state:
+            st.session_state[context_key] = st.session_state.get(
+                context_value_key,
+                default_context,
+            )
+        else:
+            st.session_state[context_value_key] = st.session_state[context_key]
         context_restore_pending_key = f"{key_prefix}_restore_context_pending"
         if st.session_state.pop(context_restore_pending_key, False):
             st.session_state[context_key] = default_context
+            st.session_state[context_value_key] = default_context
             if on_model_context_change is not None:
                 on_model_context_change()
         context_expanded_key = f"{key_prefix}_context_expanded"
@@ -293,7 +326,12 @@ def render_agent_context_settings(
                     "Model context (additional content sent with the chat)",
                     key=context_key,
                     height=180,
-                    on_change=on_model_context_change,
+                    on_change=_remember_agent_context,
+                    args=(
+                        context_key,
+                        context_value_key,
+                        on_model_context_change,
+                    ),
                 )
                 if on_update_model_context is None:
                     if st.button(
@@ -376,6 +414,9 @@ def render_token_usage(
     output_tokens: int | None,
     output_token_limit: int,
     reasoning_tokens: int | None = None,
+    model: str | None = None,
+    cached_input_tokens: int | None = None,
+    cache_write_tokens: int | None = None,
 ) -> None:
     input_count = input_tokens if input_tokens is not None else "unavailable"
     output_count = output_tokens if output_tokens is not None else "unavailable"
@@ -390,4 +431,86 @@ def render_token_usage(
     )
     if reasoning_tokens is not None:
         caption += f" · reasoning: {reasoning_tokens}"
+    if model == GPT_6_LUNA_MODEL:
+        cost = calculate_token_cost(
+            model=model,
+            input_tokens=input_tokens,
+            cached_input_tokens=cached_input_tokens,
+            cache_write_tokens=cache_write_tokens,
+            output_tokens=output_tokens,
+        )
+        cached_count = (
+            str(cached_input_tokens)
+            if cached_input_tokens is not None
+            else "unavailable"
+        )
+        cache_write_count = (
+            str(cache_write_tokens)
+            if cache_write_tokens is not None
+            else "unavailable"
+        )
+        caption += (
+            f" · cached input: {cached_count}"
+            f" · cache write: {cache_write_count}"
+        )
+        if cost is None:
+            caption += " · GPT-6 Luna API cost: unavailable"
+        else:
+            caption += (
+                f" · GPT-6 Luna API cost: {_format_usd(cost.total_usd)} "
+                f"(input {_format_usd(cost.input_usd)}, "
+                f"cached {_format_usd(cost.cached_input_usd)}, "
+                f"cache write {_format_usd(cost.cache_write_usd)}, "
+                f"output {_format_usd(cost.output_usd)})"
+            )
     st.caption(caption)
+
+
+def render_token_cost_summary(
+    usage_records: list[dict[str, object]],
+) -> None:
+    prompt_costs: list[tuple[int, TokenCost | None]] = []
+    for prompt_number, usage in enumerate(usage_records, start=1):
+        if usage.get("model") != GPT_6_LUNA_MODEL:
+            continue
+        prompt_costs.append(
+            (
+                prompt_number,
+                calculate_token_cost(
+                    model=GPT_6_LUNA_MODEL,
+                    input_tokens=usage.get("input_tokens"),
+                    cached_input_tokens=usage.get("cached_input_tokens"),
+                    cache_write_tokens=usage.get("cache_write_tokens"),
+                    output_tokens=usage.get("output_tokens"),
+                ),
+            )
+        )
+    if not prompt_costs:
+        return
+
+    total_cost = (
+        sum(cost.total_usd for _, cost in prompt_costs if cost is not None)
+        if all(cost is not None for _, cost in prompt_costs)
+        else None
+    )
+    st.metric(
+        "GPT-6 Luna API cost",
+        _format_usd(total_cost) if total_cost is not None else "unavailable",
+    )
+    prompt_details = ", ".join(
+        (
+            f"Prompt {prompt_number}: {_format_usd(cost.total_usd)} "
+            f"(input {_format_usd(cost.input_usd)}, "
+            f"cached {_format_usd(cost.cached_input_usd)}, "
+            f"cache write {_format_usd(cost.cache_write_usd)}, "
+            f"output {_format_usd(cost.output_usd)})"
+            if cost is not None
+            else f"Prompt {prompt_number}: unavailable"
+        )
+        for prompt_number, cost in prompt_costs
+    )
+    st.caption(f"GPT-6 Luna cost per prompt: {prompt_details}")
+
+
+def _format_usd(amount: float) -> str:
+    return f"${amount:.8f}"
