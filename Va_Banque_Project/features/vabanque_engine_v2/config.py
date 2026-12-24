@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from shared.config import DATA_DIR, PROJECT_DIR
 from features.vabanque_engine.calibration_ladders import (
     DATABASE_PATH as CALIBRATION_LADDERS_DATABASE_PATH,
@@ -23,6 +25,15 @@ QUESTION_GENERATOR_CONTEXT_HISTORY_PATH = PROJECT_DIR / "features" / (
 TYPE_DATABASE_PATH = DATA_DIR / "types_db.json"
 TYPE_ANSWER_GENERATION_LOG_PATH = (
     DATA_DIR / "vabanque_engine_v2_type_generation_log.jsonl"
+)
+CUSTOM_CATEGORY_MODEL_CONTEXT_PATH = Path(__file__).with_name(
+    "custom_category_model_context.txt"
+)
+CUSTOM_CATEGORY_CONTEXT_HISTORY_PATH = Path(__file__).with_name(
+    "custom_category_model_context_versions.json"
+)
+CUSTOM_CATEGORY_PROMPT_HISTORY_PATH = (
+    PROJECT_DIR / ".data" / "vabanque_engine_v2_custom_category_prompts.json"
 )
 QUESTION_GENERATION_LOG_PATH = (
     DATA_DIR / "vabanque_engine_v2_question_log.jsonl"

@@ -25,6 +25,7 @@ from features.vabanque_engine_v2.answer_types import (
     serialize_answer_type_groups,
 )
 from features.vabanque_engine_v2 import question_generator_ui
+from features.vabanque_engine_v2 import custom_category_ui
 from features.vabanque_engine_v2.automatic_population import (
     AutomaticPopulationResult,
     run_automatic_population,
@@ -304,6 +305,11 @@ def render() -> None:
             f"Unique categories available: "
             f"{sum(weight > 0 for weight in weights.values())}."
         )
+
+    custom_category_ui.render(
+        domains,
+        on_send_to_type_answer=_send_category_to_type_answer_generator,
+    )
 
     st.subheader("Generate categories")
     st.number_input(

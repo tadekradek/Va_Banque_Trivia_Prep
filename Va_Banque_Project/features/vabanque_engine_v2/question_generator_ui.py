@@ -591,8 +591,10 @@ def _handle_agent_response(question_number: int, content: str) -> None:
             )
         else:
             try:
-                distribution = load_answer_class_distribution(
-                    context.domain_id
+                distribution = (
+                    dict(context.answer_class_distribution)
+                    if context.answer_class_distribution
+                    else load_answer_class_distribution(context.domain_id)
                 )
                 answer_class = _matching_answer_class(
                     draw.type,

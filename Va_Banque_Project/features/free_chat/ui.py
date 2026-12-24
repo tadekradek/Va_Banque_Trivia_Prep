@@ -149,6 +149,7 @@ def render(
     compact_title: bool = False,
     show_title: bool = True,
     show_send_button: bool = True,
+    show_prompt_editor: bool = True,
     show_messages: bool = True,
     show_user_messages: bool = True,
     clear_conversation_label: str = "Clear conversation",
@@ -164,8 +165,11 @@ def render(
         else:
             st.title(title)
     if default_prompt is None:
-        st.caption("Start a conversation without prefilled context or instructions.")
-    else:
+        if show_prompt_editor:
+            st.caption(
+                "Start a conversation without prefilled context or instructions."
+            )
+    elif show_prompt_editor:
         st.caption("Edit the prefilled prompt before sending it.")
 
     try:
@@ -232,13 +236,13 @@ def render(
                             ),
                         )
 
-        if default_prompt is None:
+        if default_prompt is None and show_prompt_editor:
             question = st.chat_input(
                 "Send a message",
                 key=f"{key_prefix}_input",
                 max_chars=MAX_MESSAGE_CHARS,
             )
-        else:
+        elif default_prompt is not None and show_prompt_editor:
             st.text_area(
                 "Message",
                 key=draft_key,
@@ -253,6 +257,8 @@ def render(
                 )
             else:
                 question = None
+        else:
+            question = None
         if st.button(
             clear_conversation_label,
             key=f"{key_prefix}_clear_conversation",

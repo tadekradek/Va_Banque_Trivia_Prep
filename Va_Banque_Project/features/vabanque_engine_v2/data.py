@@ -34,6 +34,7 @@ class AnswerTypePromptContext:
     domain_path: str
     ocena: str
     rozklad: str
+    answer_class_distribution: tuple[tuple[str, int], ...] = ()
 
     @property
     def category_name(self) -> str:

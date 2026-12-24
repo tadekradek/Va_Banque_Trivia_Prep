@@ -110,7 +110,14 @@
   that column. Level-2 and Level-3 descent probabilities default to 100% in
   Phase 1, Automatic Population, and batch generation, and remain adjustable.
   Both V2 AI settings default to 1,500 output tokens. After Phase 1, users can
-  send a selected category to the V2 Type of
+  use the Custom Category container to send a proposed title with ten exact
+  database-row JSON examples to its own GPT context and model settings. The
+  examples contain three Level-1, four Level-2, and three Level-3 records,
+  each from a distinct Level-1 branch. The generated row is validated before
+  transfer to the Type of Answers Generator; its class distribution remains
+  attached to the in-session category context for downstream question logging,
+  without adding the generated category to the static distribution database.
+  Users can also send a selected database category to the V2 Type of
   Answers Generator, whose prompt reads the category leaf, full
   `domain_path`, Level-1 root, validated hierarchy depth, `ocena`, and
   `rozklad` from the same database. This generator has independent Streamlit state,

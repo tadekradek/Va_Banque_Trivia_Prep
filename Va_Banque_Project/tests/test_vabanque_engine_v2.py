@@ -19,6 +19,10 @@ from features.vabanque_engine_v2 import (
 from features.vabanque_engine_v2 import (
     calibration_ladders as v2_calibration_ladders,
 )
+from features.vabanque_engine_v2 import custom_category as v2_custom_category
+from features.vabanque_engine_v2 import (
+    custom_category_ui as v2_custom_category_ui,
+)
 from features.vabanque_engine_v2 import (
     automatic_population as v2_automatic_population,
 )
@@ -223,6 +227,308 @@ def test_v2_loader_reads_type_answer_prompt_fields(tmp_path):
         domain_path="Root > Child",
         ocena="open",
         rozklad="place 50",
+    )
+
+
+def test_custom_category_examples_match_database_shape_and_distinct_branches(
+    tmp_path,
+):
+    database_path = tmp_path / "custom-categories.sqlite3"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE records (
+                domain_id TEXT,
+                domain_path TEXT,
+                hierarchy_level TEXT,
+                ocena TEXT,
+                dominujaca_klasa TEXT,
+                dominujaca_waga TEXT,
+                rozklad TEXT,
+                rozklad_json TEXT
+            )
+            """
+        )
+        rows = []
+        for root_index in range(10):
+            root = f"Root {root_index}"
+            rows.extend(
+                (
+                    (
+                        f"ROOT{root_index}",
+                        root,
+                        "1",
+                        "narzucająca",
+                        "osoba",
+                        "100",
+                        "osoba 100",
+                        '{"osoba": 100}',
+                    ),
+                    (
+                        f"CHILD{root_index}",
+                        f"{root} > Child {root_index}",
+                        "2",
+                        "narzucająca",
+                        "osoba",
+                        "100",
+                        "osoba 100",
+                        '{"osoba": 100}',
+                    ),
+                    (
+                        f"LEAF{root_index}",
+                        f"{root} > Child {root_index} > Leaf {root_index}",
+                        "3",
+                        "narzucająca",
+                        "osoba",
+                        "100",
+                        "osoba 100",
+                        '{"osoba": 100}',
+                    ),
+                )
+            )
+        connection.executemany(
+            "INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+
+    examples = v2_custom_category.sample_custom_category_examples(
+        database_path,
+        rng=Random(17),
+    )
+
+    assert [row["hierarchy_level"] for row in examples] == (
+        [1] * 3 + [2] * 4 + [3] * 3
+    )
+    assert len(
+        {
+            str(row["domain_path"]).split(">", 1)[0].strip()
+            for row in examples
+        }
+    ) == 10
+    expected_fields = (
+        "domain_id",
+        "domain_path",
+        "hierarchy_level",
+        "ocena",
+        "dominujaca_klasa",
+        "dominujaca_waga",
+        "rozklad",
+        "rozklad_json",
+    )
+    assert all(tuple(row) == expected_fields for row in examples)
+    prompt = v2_custom_category.build_custom_category_prompt(
+        "Test topic",
+        examples,
+    )
+    serialized_rows = prompt.partition("Przykłady z bazy:\n")[2].splitlines()
+    assert len(serialized_rows) == 10
+    assert all(
+        tuple(json.loads(row)) == expected_fields for row in serialized_rows
+    )
+
+
+def test_custom_category_response_is_database_row_shaped_and_consistent():
+    payload = {
+        "domain_id": "SCI-BIOLOGIA-PTAKI-W-POLSCE",
+        "domain_path": (
+            "Nauki przyrodnicze > Biologia > Ptaki w Polsce"
+        ),
+        "hierarchy_level": 3,
+        "ocena": "średnia",
+        "dominujaca_klasa": "organizm (gatunek)",
+        "dominujaca_waga": 50,
+        "rozklad": (
+            "organizm (gatunek) 50; miejsce 30; termin/pojęcie 20"
+        ),
+        "rozklad_json": {
+            "organizm (gatunek)": 50,
+            "miejsce": 30,
+            "termin/pojęcie": 20,
+        },
+    }
+
+    prompt_context = v2_custom_category.parse_custom_category_response(
+        json.dumps(payload, ensure_ascii=False)
+    )
+
+    assert prompt_context.domain_id == payload["domain_id"]
+    assert prompt_context.domain_path == payload["domain_path"]
+    assert prompt_context.answer_class_distribution == (
+        ("organizm (gatunek)", 50),
+        ("miejsce", 30),
+        ("termin/pojęcie", 20),
+    )
+
+    payload["rozklad"] = "organizm (gatunek) 50; miejsce 50"
+    with pytest.raises(ValueError, match="distribution fields do not match"):
+        v2_custom_category.parse_custom_category_response(
+            json.dumps(payload, ensure_ascii=False)
+        )
+
+
+def test_custom_category_ui_sends_examples_and_transfers_valid_output(
+    monkeypatch,
+    tmp_path,
+):
+    examples = []
+    for level, root_index in (
+        *((1, index) for index in range(3)),
+        *((2, index) for index in range(3, 7)),
+        *((3, index) for index in range(7, 10)),
+    ):
+        root = f"Root {root_index}"
+        path_parts = [root]
+        if level >= 2:
+            path_parts.append(f"Child {root_index}")
+        if level == 3:
+            path_parts.append(f"Leaf {root_index}")
+        examples.append(
+            {
+                "domain_id": f"EXAMPLE-{root_index}",
+                "domain_path": " > ".join(path_parts),
+                "hierarchy_level": level,
+                "ocena": "narzucająca",
+                "dominujaca_klasa": "osoba",
+                "dominujaca_waga": 100,
+                "rozklad": "osoba 100",
+                "rozklad_json": {"osoba": 100},
+            }
+        )
+    monkeypatch.setattr(
+        v2_custom_category_ui,
+        "sample_custom_category_examples",
+        Mock(return_value=tuple(examples)),
+    )
+    context_path = tmp_path / "custom-category-context.txt"
+    context_path.write_text("Custom category context", encoding="utf-8")
+    monkeypatch.setattr(
+        v2_custom_category_ui,
+        "CUSTOM_CATEGORY_MODEL_CONTEXT_PATH",
+        context_path,
+    )
+    monkeypatch.setattr(
+        v2_custom_category_ui,
+        "CUSTOM_CATEGORY_CONTEXT_HISTORY_PATH",
+        tmp_path / "custom-category-context-versions.json",
+    )
+    prompt_history_path = tmp_path / "custom-category-prompts.json"
+    monkeypatch.setattr(
+        v2_custom_category_ui,
+        "CUSTOM_CATEGORY_PROMPT_HISTORY_PATH",
+        prompt_history_path,
+    )
+    monkeypatch.setattr(
+        v2_ui,
+        "_TYPE_DATABASE_PATH",
+        tmp_path / "custom-types-db.json",
+    )
+    response_payload = {
+        "domain_id": "SCI-BIOLOGIA-PTAKI-W-POLSCE",
+        "domain_path": (
+            "Nauki przyrodnicze > Biologia > Ptaki w Polsce"
+        ),
+        "hierarchy_level": 3,
+        "ocena": "średnia",
+        "dominujaca_klasa": "organizm (gatunek)",
+        "dominujaca_waga": 50,
+        "rozklad": (
+            "organizm (gatunek) 50; miejsce 30; termin/pojęcie 20"
+        ),
+        "rozklad_json": {
+            "organizm (gatunek)": 50,
+            "miejsce": 30,
+            "termin/pojęcie": 20,
+        },
+    }
+    model_requests = []
+
+    def fake_create_response(**kwargs):
+        model_requests.append(kwargs)
+        return SimpleNamespace(
+            status="completed",
+            incomplete_details=None,
+            output_text=json.dumps(response_payload, ensure_ascii=False),
+            usage=SimpleNamespace(
+                input_tokens=10,
+                output_tokens=20,
+                output_tokens_details=SimpleNamespace(reasoning_tokens=0),
+            ),
+        )
+
+    monkeypatch.setattr(free_chat_ui, "create_response", fake_create_response)
+    monkeypatch.setattr(free_chat_ui, "load_dotenv", Mock())
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    app = AppTest.from_string(
+        """
+import streamlit as st
+from features.vabanque_engine_v2.custom_category_ui import render
+from features.vabanque_engine.data import Domain
+from features.vabanque_engine_v2 import ui as engine_ui
+
+def transfer(context, main_category_id):
+    engine_ui._send_category_to_type_answer_generator(
+        context,
+        main_category_id,
+    )
+    st.session_state["transferred_custom_category"] = context
+    st.session_state["transferred_custom_category_root"] = main_category_id
+
+render(
+    (
+        Domain(
+            "SCI",
+            None,
+            "Nauki przyrodnicze",
+            "Nauki przyrodnicze",
+            1,
+            1,
+        ),
+    ),
+    on_send_to_type_answer=transfer,
+)
+"""
+    ).run()
+    assert not app.exception
+    next(
+        field for field in app.text_input if field.label == "Category title"
+    ).set_value("Birds in Poland").run()
+    next(
+        button
+        for button in app.button
+        if button.label == "Send category and examples to generator"
+    ).click().run()
+
+    assert not app.exception
+    assert len(model_requests) == 1
+    sent_prompt = model_requests[0]["input"][-1]["content"]
+    assert sent_prompt == v2_custom_category.build_custom_category_prompt(
+        "Birds in Poland",
+        tuple(examples),
+    )
+    assert any(metric.label == "GPT-6 Luna API cost" for metric in app.metric)
+    next(
+        button
+        for button in app.button
+        if button.key
+        == "vabanque_engine_v2_custom_category_generator_send_to_type_answer"
+    ).click().run()
+
+    assert not app.exception
+    transferred_context = app.session_state["transferred_custom_category"]
+    assert transferred_context.domain_path == response_payload["domain_path"]
+    assert transferred_context.answer_class_distribution == (
+        ("organizm (gatunek)", 50),
+        ("miejsce", 30),
+        ("termin/pojęcie", 20),
+    )
+    assert app.session_state["transferred_custom_category_root"] == "SCI"
+    assert (
+        app.session_state[v2_ui._TYPE_ANSWER_CATEGORY_CONTEXT_KEY]
+        == transferred_context
+    )
+    assert (
+        "Ptaki w Polsce"
+        in app.session_state["vabanque_engine_v2_type_answer_gpt_input_draft"]
     )
 
 
@@ -1475,6 +1781,55 @@ question_ui.render()
     assert logged_question["difficulty"] == 1
     assert logged_question["calibration_domain_ids"] == ["OTHER-ROOT"]
     assert logged_question["answer"] == "Ada Lovelace"
+
+
+def test_custom_category_question_log_uses_its_embedded_distribution(
+    monkeypatch,
+    tmp_path,
+):
+    log_path = tmp_path / "custom-question-log.jsonl"
+    monkeypatch.setattr(
+        v2_question_generator_ui,
+        "QUESTION_GENERATION_LOG_PATH",
+        log_path,
+    )
+    distribution_loader = Mock(side_effect=AssertionError("database lookup"))
+    monkeypatch.setattr(
+        v2_question_generator_ui,
+        "load_answer_class_distribution",
+        distribution_loader,
+    )
+    app = AppTest.from_string(
+        """
+import streamlit as st
+from features.vabanque_engine_v2.answer_types import DrawnAnswerType
+from features.vabanque_engine_v2.data import AnswerTypePromptContext
+from features.vabanque_engine_v2.question_generator_ui import (
+    _CATEGORY_CONTEXT_KEY,
+    _TYPE_DRAWS_KEY,
+    _handle_agent_response,
+)
+
+st.session_state[_CATEGORY_CONTEXT_KEY] = AnswerTypePromptContext(
+    "CUSTOM-LEAF",
+    "Nauki przyrodnicze > Biologia > Ptaki",
+    "średnia",
+    "organizm (gatunek) 100",
+    (("organizm (gatunek)", 100),),
+)
+st.session_state[_TYPE_DRAWS_KEY] = (
+    DrawnAnswerType("Birds", "organizm (gatunek)", "organizm (gatunek)"),
+) * 5
+_handle_agent_response(1, '{"clue":"This bird migrates south.",'
+    '"answer":"Swallow"}')
+"""
+    ).run()
+
+    assert not app.exception
+    distribution_loader.assert_not_called()
+    logged_question = json.loads(log_path.read_text(encoding="utf-8"))
+    assert logged_question["domain_id"] == "CUSTOM-LEAF"
+    assert logged_question["answer_class"] == "organizm (gatunek)"
 
 
 def test_v2_question_generator_context_can_be_updated_and_restored(
