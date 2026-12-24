@@ -171,6 +171,26 @@ def render(
         _render_context_versions()
 
 
+def generation_settings(reasoning_effort: str) -> OpenAIChatSettings:
+    ai = read_ai_settings(_SETTINGS_KEY_PREFIX)
+    return OpenAIChatSettings(
+        model=ai.model,
+        max_output_tokens=ai.max_output_tokens,
+        reasoning_effort=reasoning_effort,
+        verbosity=ai.verbosity,
+        instructions=st.session_state.get(
+            f"{_SETTINGS_KEY_PREFIX}_instructions",
+            _DEFAULT_INSTRUCTIONS,
+        ),
+        context_message=st.session_state.get(
+            f"{_SETTINGS_KEY_PREFIX}_model_context",
+            st.session_state.get(_DEFAULT_CONTEXT_KEY, ""),
+        ),
+        thinking_enabled=ai.thinking_enabled,
+        history_turns=ai.history_turns,
+    )
+
+
 def _queue_category_request(category_title: str) -> None:
     try:
         examples = sample_custom_category_examples()

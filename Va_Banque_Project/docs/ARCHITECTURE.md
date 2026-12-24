@@ -168,7 +168,24 @@
   sequentially with independent calibration samples, save categories to the
   shared inventory, and display their graph, token summary, warnings, and
   processing time inside their own containers. Their run state remains
-  separate from manual agent conversations. The page entry point is
+  separate   from manual agent conversations. Generate Full Round runs six
+  categories using distinct random Level-1 roots with per-slot Level-2/3
+  probabilities and all-slot add/deduct controls, or six user-suggested titles
+  enriched by the Custom Category GPT before using the same answer-type and
+  question-agent pipeline.   Both modes expose a shared maximum-output-token
+  control defaulting to 2,500. Random mode retries failed categories with
+  unused Level-1 roots. Suggested mode reports its completed count and offers
+  additional inputs for missing categories while retaining the ability to
+  adjust the token limit. Each category is checked for exactly five non-empty
+  clue/answer pairs before it is saved to the shared category inventory; a
+  failed category remains eligible for retry. Save Round writes all six
+  categories, their five clue/answer pairs, per-category token usage/totals,
+  and supported GPT-6 Luna cost estimates to
+  `data/databases/vabanque_saved_rounds.sqlite3` and synchronizes
+  `data/vabanque_saved_rounds.csv`. The save boundary normalizes compatible
+  clue/answer objects to the shared question format. Engines → Saved Rounds
+  inventory lists saved rounds and opens all six categories with their
+  questions and usage summaries. The page entry point is
   `pages/vabanque_engine_v2.py`.
 - Chemical Elements Table imports the `elements_database.xlsx` workbook into
   `data/databases/elements_database.sqlite3` through its explicit importer.
@@ -201,12 +218,15 @@
   publishes versioned events. `repository.py` is the persistence boundary,
   currently backed by SQLite and designed around a repository protocol. It
   atomically commits each state transition, event, and command receipt. The
-  setup reads the shared Saved Category Inventory in
-  `data/databases/vabanque_saved_categories.sqlite3` and requires exactly six
-  records. Their category names, five clues, and five answers are stored in the
-  game state so the selected round survives a backend restart. Later rounds
-  require six inventory records not used in earlier rounds and use new
-  round-qualified question IDs.
+  setup lets the host choose six individual records from the shared Saved
+  Category Inventory or one complete round from
+  `data/databases/vabanque_saved_rounds.sqlite3`. Both choices are projected
+  into the same six-category, five-question game-state snapshot, including
+  clues and host-only answers, so the board and gameplay remain unchanged.
+  Full-round category positions receive stable internal IDs distinct from
+  individual inventory IDs. Later rounds can use either source but require
+  categories not used in earlier rounds and retain round-qualified question
+  IDs.
   At the start of rounds 1 and 2, the backend draws one hidden Premia cell
   uniformly across columns and by the host-configured question-row weights.
   The host selects the player and validated wager before revealing its clue;

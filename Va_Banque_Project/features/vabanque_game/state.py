@@ -424,10 +424,12 @@ def _quiz_categories_from_value(
         if (
             isinstance(record_id, bool)
             or not isinstance(record_id, int)
-            or record_id < 1
+            or record_id == 0
             or record_id in seen_record_ids
         ):
-            raise ValueError("Vabanque category records must have unique IDs.")
+            raise ValueError(
+                "Vabanque category records must have unique nonzero IDs."
+            )
         if not isinstance(category_name, str) or not category_name.strip():
             raise ValueError("Vabanque categories must have a name.")
         if not isinstance(hierarchy, str) or not hierarchy.strip():
@@ -706,11 +708,11 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
     )
     if (
         len(used_category_record_ids) != len(raw_used_category_ids)
-        or any(record_id < 1 for record_id in used_category_record_ids)
+        or any(record_id == 0 for record_id in used_category_record_ids)
         or len(set(used_category_record_ids))
         != len(used_category_record_ids)
     ):
-        raise ValueError("Used category record IDs must be unique positive IDs.")
+        raise ValueError("Used category record IDs must be unique nonzero IDs.")
     if not {
         category.source_record_id for category in quiz_categories
     }.issubset(used_category_record_ids):

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
+
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter
 from uuid import uuid4
@@ -31,10 +33,16 @@ from features.vabanque_engine_v2.calibration_ladders import (
     sample_calibration_references,
 )
 from features.vabanque_engine_v2.config import (
+    CUSTOM_CATEGORY_PROMPT_HISTORY_PATH,
     QUESTION_GENERATION_LOG_PATH,
     QUESTION_GENERATION_MODE,
     TYPE_ANSWER_GENERATION_LOG_PATH,
     TYPE_DATABASE_PATH,
+)
+from features.vabanque_engine_v2.custom_category import (
+    build_custom_category_prompt,
+    parse_custom_category_response,
+    sample_custom_category_examples,
 )
 from features.vabanque_engine_v2.data import (
     AnswerTypePromptContext,
@@ -65,11 +73,12 @@ from services.ai import create_response, response_statistics
 class AutomaticPopulationResult:
     category: str
     level_1_hierarchy: str
-    record_id: int
+    record_id: int | None
     graph_dot: str
     token_usage: tuple[dict[str, object], ...]
     warnings: tuple[str, ...]
     duration_seconds: float
+    questions: tuple[GeneratedQuestion, ...] = ()
 
 
 def run_automatic_population(
@@ -86,6 +95,8 @@ def run_automatic_population(
     type_api_key: str,
     question_api_key: str,
     set_step: Callable[[str], None],
+    category_context: AnswerTypePromptContext | None = None,
+    save_to_category_inventory: bool = True,
 ) -> AutomaticPopulationResult:
     started_at = perf_counter()
     token_usage: list[dict[str, object]] = []
@@ -95,16 +106,41 @@ def run_automatic_population(
         for domain in domains
         if domain.hierarchy_level == 1
     )
-    generated_category = generate_categories(
-        domains,
-        level1_weights,
-        {domain_id: level2_probability for domain_id in level1_ids},
-        {domain_id: level3_probability for domain_id in level1_ids},
-        1,
-    )[0]
-    category_context = load_answer_type_prompt_context(
-        generated_category.path[-1].domain_id
-    )
+    if category_context is None:
+        generated_category = generate_categories(
+            domains,
+            level1_weights,
+            {domain_id: level2_probability for domain_id in level1_ids},
+            {domain_id: level3_probability for domain_id in level1_ids},
+            1,
+        )[0]
+        category_context = load_answer_type_prompt_context(
+            generated_category.path[-1].domain_id
+        )
+    else:
+        root_name = category_context.level1_hierarchy.casefold()
+        root = next(
+            (
+                domain
+                for domain in domains
+                if domain.hierarchy_level == 1
+                and domain.domain_name.casefold() == root_name
+            ),
+            None,
+        )
+        if root is None:
+            raise ValueError(
+                "The custom category's Level 1 hierarchy is not available "
+                "in the V2 category database."
+            )
+        generated_category = GeneratedCategory(root)
+        custom_category_id = hashlib.sha256(
+            category_context.domain_path.strip().casefold().encode("utf-8")
+        ).hexdigest()
+        category_context = replace(
+            category_context,
+            domain_id=f"custom-round-{custom_category_id}",
+        )
 
     set_step("Generating types of answers...")
     type_pool = _generate_answer_type_groups(
@@ -192,12 +228,17 @@ def run_automatic_population(
         draws,
         tuple(questions),
     )
+    _validate_generated_questions(flow.questions)
     set_step("Generating question graph and saving category...")
     graph_dot = build_question_graph_dot(flow)
-    record_id = save_category(
-        flow.category_name,
-        flow.level_1_hierarchy,
-        flow.questions,
+    record_id = (
+        save_category(
+            flow.category_name,
+            flow.level_1_hierarchy,
+            flow.questions,
+        )
+        if save_to_category_inventory
+        else None
     )
     return AutomaticPopulationResult(
         category=flow.category,
@@ -207,7 +248,74 @@ def run_automatic_population(
         token_usage=tuple(token_usage),
         warnings=tuple(warnings),
         duration_seconds=perf_counter() - started_at,
+        questions=flow.questions,
     )
+
+
+def _validate_generated_questions(
+    questions: tuple[GeneratedQuestion, ...],
+) -> None:
+    if len(questions) != QUESTION_COUNT:
+        raise ValueError(
+            f"A generated category must contain exactly {QUESTION_COUNT} "
+            "questions."
+        )
+    for question_number, question in enumerate(questions, start=1):
+        if (
+            not isinstance(question, GeneratedQuestion)
+            or not isinstance(question.clue, str)
+            or not question.clue.strip()
+            or not isinstance(question.answer, str)
+            or not question.answer.strip()
+        ):
+            raise ValueError(
+                f"Question {question_number}/{QUESTION_COUNT} must contain "
+                "non-empty string fields 'clue' and 'answer'."
+            )
+
+
+def generate_custom_category_context(
+    *,
+    topic: str,
+    settings: OpenAIChatSettings,
+    api_key: str,
+    token_usage: list[dict[str, object]],
+    warnings: list[str],
+) -> AnswerTypePromptContext:
+    if not topic.strip():
+        raise ValueError("A suggested category title is required.")
+    if ">" in topic:
+        raise ValueError(
+            "Suggested category titles cannot contain the hierarchy "
+            "separator '>'."
+        )
+    if not settings.context_message.strip():
+        raise ValueError(
+            "The Custom Category Model Context is empty. Restore or enter a "
+            "non-empty context before generating a round."
+        )
+
+    examples = sample_custom_category_examples()
+    prompt = build_custom_category_prompt(topic, examples)
+    response = _run_chat_request(
+        prompt=prompt,
+        settings=settings,
+        context_message=settings.context_message,
+        history_path=CUSTOM_CATEGORY_PROMPT_HISTORY_PATH,
+        history_title="V2 Round Custom Category generator",
+        api_key=api_key,
+        token_usage=token_usage,
+        warnings=warnings,
+    )
+    category_context = parse_custom_category_response(response)
+    path_parts = tuple(
+        part.strip() for part in category_context.domain_path.split(">")
+    )
+    if len(path_parts) == 1 and topic.strip().casefold() != path_parts[0].casefold():
+        domain_path = f"{path_parts[0]} > {topic.strip()}"
+    else:
+        domain_path = " > ".join((*path_parts[:-1], topic.strip()))
+    return replace(category_context, domain_path=domain_path)
 
 
 def _generate_answer_type_groups(
@@ -329,7 +437,11 @@ def _log_question(
     series_id: str,
     question: GeneratedQuestion,
 ) -> None:
-    distribution = load_answer_class_distribution(context.domain_id)
+    distribution = (
+        dict(context.answer_class_distribution)
+        if context.answer_class_distribution
+        else load_answer_class_distribution(context.domain_id)
+    )
     normalized_type = draw.type.strip().casefold()
     answer_class = next(
         (

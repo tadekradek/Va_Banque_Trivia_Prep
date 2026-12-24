@@ -89,6 +89,38 @@ def _saved_category_records(count: int = 6) -> tuple[SimpleNamespace, ...]:
     )
 
 
+def _saved_round_records(
+    record_ids: tuple[int, ...] = (42, 41),
+) -> tuple[SimpleNamespace, ...]:
+    return tuple(
+        SimpleNamespace(
+            record_id=record_id,
+            saved_at=f"2026-12-24T12:{index:02}:00+00:00",
+            categories=tuple(
+                SimpleNamespace(
+                    category=f"Full Round {record_id} Category {category_number}",
+                    level_1_hierarchy="Full-round hierarchy",
+                    questions=tuple(
+                        SimpleNamespace(
+                            clue=(
+                                f"Full-round clue {record_id}-"
+                                f"{category_number}-{question_number}"
+                            ),
+                            answer=(
+                                f"Full-round answer {record_id}-"
+                                f"{category_number}-{question_number}"
+                            ),
+                        )
+                        for question_number in range(1, 6)
+                    ),
+                )
+                for category_number in range(1, 7)
+            ),
+        )
+        for index, record_id in enumerate(record_ids)
+    )
+
+
 def _host_headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {HOST_TOKEN}"}
 
@@ -972,6 +1004,59 @@ def test_next_round_requires_six_categories_not_used_before():
     assert selected.answer_text == "Round Two answer 1 question 1"
 
 
+def test_full_round_categories_use_distinct_nonzero_ids_across_rounds():
+    first_round_payload = _start_game_payload(
+        first_record_id=-6,
+        category_prefix="Full Round One Category",
+    )
+    started, _ = transition_game_state(
+        initial_game_state(),
+        "START_GAME",
+        first_round_payload,
+    )
+    assert tuple(
+        category.source_record_id for category in started.quiz_categories
+    ) == (-6, -5, -4, -3, -2, -1)
+    assert game_state_from_dict(game_state_to_dict(started)) == started
+
+    completed_round = replace(
+        started,
+        used_question_ids=tuple(
+            f"round_1_category_{category}_question_{question}"
+            for category in range(1, 7)
+            for question in range(1, 6)
+        ),
+    )
+    with pytest.raises(InvalidGameCommand, match="not used in previous rounds"):
+        transition_game_state(
+            completed_round,
+            "CHANGE_ROUND",
+            {"quiz_categories": first_round_payload["quiz_categories"]},
+        )
+
+    second_round_payload = _start_game_payload(
+        first_record_id=-12,
+        category_prefix="Full Round Two Category",
+    )
+    next_round, _ = transition_game_state(
+        completed_round,
+        "CHANGE_ROUND",
+        {"quiz_categories": second_round_payload["quiz_categories"]},
+    )
+    assert next_round.used_category_record_ids == (
+        -6,
+        -5,
+        -4,
+        -3,
+        -2,
+        -1,
+        -12,
+        -11,
+        -10,
+        -9,
+        -8,
+        -7,
+    )
 def test_buzzer_rules_allow_only_one_player_and_close_correct_answers(tmp_path):
     repository = SQLiteGameRepository(tmp_path / "buzzer-game.sqlite3")
     initial = repository.initialize()
@@ -1627,6 +1712,112 @@ def test_game_setup_requires_six_inventory_categories_before_starting(
     assert tuple(
         category.source_record_id for category in state_box[0].quiz_categories
     ) == (7, 8, 9, 10, 11, 12)
+
+
+def test_game_can_load_saved_full_rounds_and_reject_used_rounds(monkeypatch):
+    state_box = [initial_game_state()]
+    sent_commands: list[tuple[str, dict[str, object]]] = []
+
+    def fake_send_command(
+        command_type: str,
+        payload: dict[str, object] | None = None,
+    ) -> CommandReceipt:
+        command_payload = payload or {}
+        sent_commands.append((command_type, command_payload))
+        transition = transition_game_state(
+            state_box[0],
+            command_type,
+            command_payload,
+        )
+        if transition is not None:
+            state_box[0] = transition[0]
+        return CommandReceipt(state_box[0], command_type, False)
+
+    monkeypatch.setattr(ui, "load_saved_categories", _saved_category_records)
+    monkeypatch.setattr(ui, "load_saved_rounds", _saved_round_records)
+    monkeypatch.setattr(ui.api_client, "load_game_state", lambda: state_box[0])
+    monkeypatch.setattr(ui.api_client, "send_command", fake_send_command)
+    monkeypatch.setattr(components, "render_sound_player", lambda *_args: None)
+    monkeypatch.setattr(
+        components,
+        "render_controller_event_bridge",
+        lambda *_args: None,
+    )
+
+    page_path = Path(__file__).resolve().parents[1] / "pages" / "vabanque_game.py"
+    app = AppTest.from_file(page_path).run()
+    assert not app.exception
+
+    next(
+        radio
+        for radio in app.radio
+        if radio.key == "vabanque-category-selection-mode"
+    ).set_value("Select whole rounds").run()
+    round_picker = next(
+        selectbox
+        for selectbox in app.selectbox
+        if selectbox.key == "vabanque-selected-round-record-id"
+    )
+    assert tuple(round_picker.options) == (
+        "Full round #42 - 2026-12-24T12:00:00+00:00",
+        "Full round #41 - 2026-12-24T12:01:00+00:00",
+    )
+    round_picker.set_value(42).run()
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque-start-quiz"
+    ).click().run()
+
+    assert not app.exception
+    assert sent_commands[-1][0] == "START_GAME"
+    quiz_categories = sent_commands[-1][1]["quiz_categories"]
+    assert len(quiz_categories) == 6
+    assert quiz_categories[0]["category"] == "Full Round 42 Category 1"
+    assert quiz_categories[0]["questions"][0] == {
+        "clue": "Full-round clue 42-1-1",
+        "answer": "Full-round answer 42-1-1",
+    }
+    assert tuple(
+        category.source_record_id for category in state_box[0].quiz_categories
+    ) == tuple(range(-247, -253, -1))
+
+    state_box[0] = replace(
+        state_box[0],
+        used_question_ids=tuple(
+            f"round_1_category_{category}_question_{question}"
+            for category in range(1, 7)
+            for question in range(1, 6)
+        ),
+    )
+    app.run()
+    assert not app.exception
+    assert state_box[0].status == "active"
+    assert not state_box[0].unused_question_ids
+    next(
+        radio
+        for radio in app.radio
+        if radio.key == "vabanque-category-selection-mode"
+    ).set_value("Select whole rounds").run()
+    round_picker = next(
+        selectbox
+        for selectbox in app.selectbox
+        if selectbox.key == "vabanque-selected-round-record-id"
+    )
+    assert tuple(round_picker.options) == (
+        "Full round #41 - 2026-12-24T12:01:00+00:00",
+    )
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque-start-next-round"
+    ).click().run()
+
+    assert not app.exception
+    assert state_box[0].current_round == 2
+    assert tuple(
+        category.category for category in state_box[0].quiz_categories
+    ) == tuple(f"Full Round 41 Category {number}" for number in range(1, 7))
 
 
 def test_controller_board_sends_unique_question_id_and_highlights_tile(

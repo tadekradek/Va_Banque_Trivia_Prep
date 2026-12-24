@@ -54,7 +54,7 @@ def _required_quiz_categories(
     categories = payload.get("quiz_categories")
     if not isinstance(categories, list) or len(categories) != 6:
         raise InvalidGameCommand(
-            "Select exactly six categories from the saved inventory."
+            "Select exactly six categories for the quiz."
         )
 
     selected_categories: list[QuizCategory] = []
@@ -71,11 +71,11 @@ def _required_quiz_categories(
         if (
             isinstance(record_id, bool)
             or not isinstance(record_id, int)
-            or record_id < 1
+            or record_id == 0
             or record_id in seen_record_ids
         ):
             raise InvalidGameCommand(
-                "Selected saved categories must have unique record IDs."
+                "Selected categories must have unique nonzero record IDs."
             )
         if not isinstance(name, str) or not name.strip():
             raise InvalidGameCommand(

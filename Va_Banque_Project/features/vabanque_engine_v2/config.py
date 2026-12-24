@@ -12,6 +12,7 @@ from features.vabanque_engine_v2.data import (
 QUESTION_GENERATION_MODE = "B"
 PREVIOUS_QUESTIONS_MODES = ("answers_only", "full")
 DEFAULT_PREVIOUS_QUESTIONS_MODE = "answers_only"
+ROUND_CATEGORY_COUNT = 6
 QUESTION_REPETITIONS_PER_AGENT = 1
 CALIBRATION_LADDER_SAMPLE_SIZE = 10
 ANSWER_CLASS_DEVIATION_THRESHOLD_PP = 20.0
@@ -25,6 +26,11 @@ QUESTION_GENERATOR_CONTEXT_HISTORY_PATH = PROJECT_DIR / "features" / (
 TYPE_DATABASE_PATH = DATA_DIR / "types_db.json"
 TYPE_ANSWER_GENERATION_LOG_PATH = (
     DATA_DIR / "vabanque_engine_v2_type_generation_log.jsonl"
+)
+TYPE_ANSWER_PROMPT_HISTORY_PATH = (
+    PROJECT_DIR
+    / ".data"
+    / "vabanque_engine_v2_type_answer_generator_prompts.json"
 )
 CUSTOM_CATEGORY_MODEL_CONTEXT_PATH = Path(__file__).with_name(
     "custom_category_model_context.txt"

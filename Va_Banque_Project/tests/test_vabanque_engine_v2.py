@@ -1929,6 +1929,9 @@ def test_v2_page_is_registered_under_engines(monkeypatch, tmp_path):
     app.switch_page("pages/vabanque_saved_categories.py").run()
     assert not app.exception
     assert app.title[0].value == "Saved Category Inventory"
+    app.switch_page("pages/vabanque_saved_rounds.py").run()
+    assert not app.exception
+    assert app.title[0].value == "Saved Rounds inventory"
 
 
 def test_v2_batch_population_uses_per_hierarchy_settings_and_keeps_successes(

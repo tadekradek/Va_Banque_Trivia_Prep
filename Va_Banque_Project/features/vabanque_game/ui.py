@@ -14,6 +14,11 @@ from features.vabanque_game.api_client import (
     GameAPIError,
 )
 from features.vabanque_engine.saved_categories import load_saved_categories
+from features.vabanque_engine_v2.config import ROUND_CATEGORY_COUNT
+from features.vabanque_engine_v2.saved_rounds import (
+    SavedRoundRecord,
+    load_saved_rounds,
+)
 from features.vabanque_game.state import (
     HOST_DISPLAY_SIZE_STEP_PX,
     ANIMATION_FONT_SIZE_REFERENCE_WIDTH_PX,
@@ -42,6 +47,12 @@ _PREMIA_SOUND_PATH = (
 )
 _PREMIA_WAGER_WIDGET_KEY = "vabanque-premia-wager"
 _PREMIA_WIDGET_QUESTION_KEY = "vabanque-premia-widget-question-id"
+_CATEGORY_SELECTION_MODE_KEY = "vabanque-category-selection-mode"
+_SAVED_ROUND_SELECT_KEY = "vabanque-selected-round-record-id"
+_CATEGORY_SELECTION_MODES = (
+    "Select individual categories",
+    "Select whole rounds",
+)
 
 
 @st.cache_data(show_spinner=False)
@@ -128,7 +139,7 @@ def _render_controller(game_state: GameState) -> None:
             for index in range(len(PLAYERS)):
                 st.session_state.pop(f"vabanque-team-name-{index}", None)
                 st.session_state.pop(f"vabanque-score-edit-open-{index}", None)
-            st.session_state.pop("vabanque-selected-category-record-ids", None)
+            _clear_category_selection_widgets()
             st.rerun()
         _render_beginning_game_panel(game_state)
         return
@@ -180,7 +191,7 @@ def _render_controller(game_state: GameState) -> None:
             for index in range(len(PLAYERS)):
                 st.session_state.pop(f"vabanque-team-name-{index}", None)
                 st.session_state.pop(f"vabanque-score-edit-open-{index}", None)
-            st.session_state.pop("vabanque-selected-category-record-ids", None)
+            _clear_category_selection_widgets()
             st.rerun()
     with finish_column:
         if st.button(
@@ -903,9 +914,96 @@ def _render_saved_category_selection(
     ]
 
 
+def _render_saved_round_selection(
+    excluded_record_ids: tuple[int, ...] = (),
+) -> list[dict[str, object]] | None:
+    st.subheader("Saved Rounds Inventory")
+    try:
+        inventory = load_saved_rounds()
+    except (OSError, sqlite3.Error, ValueError) as error:
+        st.error(f"Could not load the saved rounds inventory: {error}")
+        return None
+
+    excluded_ids = set(excluded_record_ids)
+    saved_rounds = tuple(
+        round_record
+        for round_record in inventory
+        if not excluded_ids.intersection(
+            _saved_round_category_ids(round_record)
+        )
+    )
+    if not saved_rounds:
+        st.info("Save an unused full round in Saved Rounds inventory to continue.")
+        return None
+
+    rounds_by_id = {
+        round_record.record_id: round_record for round_record in saved_rounds
+    }
+    selected_round_id = st.selectbox(
+        "Select a saved full round",
+        options=tuple(rounds_by_id),
+        format_func=lambda record_id: (
+            f"Full round #{record_id} - "
+            f"{rounds_by_id[record_id].saved_at}"
+        ),
+        key=_SAVED_ROUND_SELECT_KEY,
+        help="Load all six categories and their five questions from this round.",
+    )
+    return _saved_round_payload(rounds_by_id[selected_round_id])
+
+
+def _render_quiz_category_selection(
+    excluded_record_ids: tuple[int, ...] = (),
+) -> list[dict[str, object]] | None:
+    selection_mode = st.radio(
+        "Choose how to select quiz categories",
+        options=_CATEGORY_SELECTION_MODES,
+        key=_CATEGORY_SELECTION_MODE_KEY,
+        horizontal=True,
+    )
+    if selection_mode == "Select whole rounds":
+        return _render_saved_round_selection(excluded_record_ids)
+    return _render_saved_category_selection(excluded_record_ids)
+
+
+def _saved_round_category_ids(round_record: SavedRoundRecord) -> tuple[int, ...]:
+    return tuple(
+        -(
+            (round_record.record_id - 1) * ROUND_CATEGORY_COUNT
+            + category_position
+        )
+        for category_position in range(1, ROUND_CATEGORY_COUNT + 1)
+    )
+
+
+def _saved_round_payload(
+    round_record: SavedRoundRecord,
+) -> list[dict[str, object]]:
+    return [
+        {
+            "source_record_id": source_record_id,
+            "category": category.category,
+            "level_1_hierarchy": category.level_1_hierarchy,
+            "questions": [
+                {"clue": question.clue, "answer": question.answer}
+                for question in category.questions
+            ],
+        }
+        for source_record_id, category in zip(
+            _saved_round_category_ids(round_record),
+            round_record.categories,
+        )
+    ]
+
+
+def _clear_category_selection_widgets() -> None:
+    for key in ("vabanque-selected-category-record-ids", _SAVED_ROUND_SELECT_KEY):
+        st.session_state.pop(key, None)
+
+
 def _render_game_setup(game_state: GameState) -> None:
     _render_premia_probability_controls(game_state)
-    selected_categories = _render_saved_category_selection()
+    selected_categories = _render_quiz_category_selection()
     if selected_categories is None:
         return
 
@@ -948,10 +1046,7 @@ def _render_game_setup(game_state: GameState) -> None:
                 "Game started.",
             )
             if receipt is not None:
-                st.session_state.pop(
-                    "vabanque-selected-category-record-ids",
-                    None,
-                )
+                _clear_category_selection_widgets()
                 st.rerun()
 
 
@@ -1101,8 +1196,8 @@ def _render_premia_probability_controls(game_state: GameState) -> None:
 
 def _render_next_round_setup(game_state: GameState) -> None:
     st.subheader(f"Round {game_state.current_round} complete")
-    st.caption("Choose six saved categories not used in previous rounds.")
-    selected_categories = _render_saved_category_selection(
+    st.caption("Choose six categories not used in previous rounds.")
+    selected_categories = _render_quiz_category_selection(
         game_state.used_category_record_ids,
     )
     if selected_categories is None:
@@ -1118,10 +1213,7 @@ def _render_next_round_setup(game_state: GameState) -> None:
             "Next round started.",
         )
         if receipt is not None:
-            st.session_state.pop(
-                "vabanque-selected-category-record-ids",
-                None,
-            )
+            _clear_category_selection_widgets()
             st.rerun()
 
 

@@ -26,6 +26,7 @@ from features.vabanque_engine_v2.answer_types import (
 )
 from features.vabanque_engine_v2 import question_generator_ui
 from features.vabanque_engine_v2 import custom_category_ui
+from features.vabanque_engine_v2 import round_generation_ui
 from features.vabanque_engine_v2.automatic_population import (
     AutomaticPopulationResult,
     run_automatic_population,
@@ -52,6 +53,7 @@ from features.vabanque_engine_v2.config import (
     QUESTION_REPETITIONS_PER_AGENT,
     TYPE_DATABASE_PATH,
     TYPE_ANSWER_GENERATION_LOG_PATH,
+    TYPE_ANSWER_PROMPT_HISTORY_PATH,
 )
 from features.vabanque_engine_v2.type_generation_log import (
     append_type_generation_log,
@@ -160,11 +162,7 @@ _TYPE_ANSWER_CONTEXT_PATH = PROJECT_DIR.parent / "prompt_b.txt"
 _TYPE_ANSWER_CONTEXT_HISTORY_PATH = Path(__file__).with_name(
     "type_answer_model_context_versions.json"
 )
-_TYPE_ANSWER_PROMPT_HISTORY_PATH = (
-    PROJECT_DIR
-    / ".data"
-    / "vabanque_engine_v2_type_answer_generator_prompts.json"
-)
+_TYPE_ANSWER_PROMPT_HISTORY_PATH = TYPE_ANSWER_PROMPT_HISTORY_PATH
 _TYPE_DATABASE_PATH = TYPE_DATABASE_PATH
 _AUTOMATIC_LEVEL1_MODE_KEY = (
     "vabanque_engine_v2_automatic_population_level1_mode"
@@ -348,6 +346,13 @@ def render() -> None:
         _render_question_flow_controls(domains)
     _render_automatic_population(domains, level1_domains)
     _render_batch_population(domains, level1_domains)
+    round_generation_ui.render(
+        domains,
+        level1_domains,
+        type_settings_for_reasoning=_automatic_type_settings,
+        question_settings_for_reasoning=_automatic_question_settings,
+        render_usage_summary=_render_token_usage_summary,
+    )
 
 
 def _initialise_controls(level1_domains: tuple[Domain, ...]) -> None:
