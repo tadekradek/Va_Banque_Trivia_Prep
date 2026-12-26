@@ -94,23 +94,28 @@ def run_random_round(
             "generate categories with distinct roots."
         )
     else:
-        level1_ids = tuple(domain.domain_id for domain in level1_domains)
+        eligible_ids = tuple(domain.domain_id for domain in level1_domains)
+        eligible_weights = initial_weights(eligible_ids)
+        all_level1_ids = tuple(
+            domain.domain_id
+            for domain in domains
+            if domain.hierarchy_level == 1
+        )
         roots = generate_categories(
             domains=domains,
-            weights=initial_weights(level1_ids),
+            weights={
+                domain_id: eligible_weights.get(domain_id, 0.0)
+                for domain_id in all_level1_ids
+            },
             level2_probabilities={
-                domain_id: 0.0 for domain_id in level1_ids
+                domain_id: 0.0 for domain_id in all_level1_ids
             },
             level3_probabilities={
-                domain_id: 0.0 for domain_id in level1_ids
+                domain_id: 0.0 for domain_id in all_level1_ids
             },
-            count=len(level1_domains),
+            count=category_count,
         )
-    expected_slot_count = (
-        len(roots)
-        if selected_level1_ids is not None
-        else category_count
-    )
+    expected_slot_count = len(roots)
     if slot_indices is not None and (
         len(slot_indices) != expected_slot_count
         or len(set(slot_indices)) != len(slot_indices)
@@ -128,21 +133,15 @@ def run_random_round(
     attempt_failures: list[tuple[str, str]] = []
     failed_level1_ids: list[str] = []
     failed_slots: list[int] = []
+    stopped_at_hierarchy: str | None = None
     for root_index, root in enumerate(roots):
         if len(results) == category_count:
             break
-        if selected_level1_ids is not None:
-            slot_index = (
-                slot_indices[root_index]
-                if slot_indices is not None
-                else root_index
-            )
-        else:
-            slot_index = (
-                slot_indices[len(results)]
-                if slot_indices is not None
-                else len(results)
-            )
+        slot_index = (
+            slot_indices[root_index]
+            if slot_indices is not None
+            else root_index
+        )
         hierarchy = root.level1.domain_name
         current_step = ["Generating category"]
 
@@ -184,6 +183,8 @@ def run_random_round(
             )
             failed_level1_ids.append(root.level1.domain_id)
             failed_slots.append(slot_index)
+            stopped_at_hierarchy = hierarchy
+            break
         else:
             results.append(result)
             category_slots.append(slot_index)
@@ -192,25 +193,19 @@ def run_random_round(
         return RoundPopulationResult(
             categories=tuple(results),
             failures=(),
-            warnings=tuple(
-                f"{hierarchy}: {message}; a different Level 1 category "
-                "was generated instead."
-                for hierarchy, message in attempt_failures
-            ),
             category_slots=tuple(category_slots),
         )
 
+    stopped_message = (
+        f"Generation stopped after {len(results)} of {category_count} "
+        f"categories because {stopped_at_hierarchy} failed; later "
+        "categories were not started."
+    )
     return RoundPopulationResult(
         categories=tuple(results),
         failures=(
             *attempt_failures,
-            (
-                "Round",
-                f"Only {len(results)} of {category_count} requested "
-                "categories "
-                f"were generated after trying all {len(roots)} "
-                "distinct Level 1 categories.",
-            ),
+            ("Round", stopped_message),
         ),
         category_slots=tuple(category_slots),
         failed_level1_ids=tuple(failed_level1_ids),
@@ -334,6 +329,7 @@ def run_suggested_round(
     failures: list[tuple[str, str]] = []
     category_slots: list[int] = []
     failed_slots: list[int] = []
+    stopped_at_topic: str | None = None
 
     for index, (topic, slot_index) in enumerate(
         zip(topics, topic_slot_indices),
@@ -391,6 +387,8 @@ def run_suggested_round(
         except (*AI_API_ERRORS, OSError, sqlite3.Error, ValueError) as error:
             failures.append((topic, f"{current_step[0]} failed: {error}"))
             failed_slots.append(slot_index)
+            stopped_at_topic = topic
+            break
         else:
             results.append(
                 replace(
@@ -406,6 +404,16 @@ def run_suggested_round(
                 )
             )
             category_slots.append(slot_index)
+
+    if failures:
+        failures.append(
+            (
+                "Round",
+                f"Generation stopped after {len(results)} of {len(topics)} "
+                f"categories because {stopped_at_topic} failed; later "
+                "categories were not started.",
+            )
+        )
 
     return RoundPopulationResult(
         categories=tuple(results),

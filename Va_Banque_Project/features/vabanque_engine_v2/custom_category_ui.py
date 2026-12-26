@@ -209,6 +209,17 @@ def _send_custom_category_to_type_answer(
 
 
 def generation_settings(reasoning_effort: str) -> OpenAIChatSettings:
+    _initialise_model_context()
+    model_context = st.session_state.get(
+        f"{_SETTINGS_KEY_PREFIX}_model_context",
+        "",
+    )
+    if not isinstance(model_context, str) or not model_context.strip():
+        raise ValueError(
+            "The Custom Category Model Context is empty. Restore or enter "
+            "a non-empty context before generating a round."
+        )
+
     ai = read_ai_settings(_SETTINGS_KEY_PREFIX)
     return OpenAIChatSettings(
         model=ai.model,
@@ -220,10 +231,7 @@ def generation_settings(reasoning_effort: str) -> OpenAIChatSettings:
             f"{_SETTINGS_KEY_PREFIX}_instructions",
             _DEFAULT_INSTRUCTIONS,
         ),
-        context_message=st.session_state.get(
-            f"{_SETTINGS_KEY_PREFIX}_model_context",
-            st.session_state.get(_DEFAULT_CONTEXT_KEY, ""),
-        ),
+        context_message=model_context,
         thinking_enabled=ai.thinking_enabled,
         history_turns=ai.history_turns,
     )

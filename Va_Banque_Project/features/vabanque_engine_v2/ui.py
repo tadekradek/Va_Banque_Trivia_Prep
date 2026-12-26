@@ -1715,6 +1715,9 @@ def generation_settings_for_round(
     reasoning_effort: str,
     max_output_tokens: int,
 ) -> tuple[OpenAIChatSettings, OpenAIChatSettings]:
+    _initialise_type_answer_model_context()
+    question_generator_ui._initialise_model_context()
+
     type_settings = replace(
         _automatic_type_settings(reasoning_effort),
         max_output_tokens=max_output_tokens,
@@ -1723,6 +1726,20 @@ def generation_settings_for_round(
         _automatic_question_settings(reasoning_effort),
         max_output_tokens=max_output_tokens,
     )
+    if not type_settings.context_message.strip():
+        raise ValueError(
+            "The V2 Type of Answers Model Context is empty. Restore or enter "
+            "a non-empty context before generating a category."
+        )
+    question_context = st.session_state.get(
+        f"{question_generator_ui._SETTINGS_KEY_PREFIX}_model_context",
+        "",
+    )
+    if not isinstance(question_context, str) or not question_context.strip():
+        raise ValueError(
+            "The V2 Question Generator Model Context is empty. Restore or "
+            "enter a non-empty context before generating a category."
+        )
     return type_settings, question_settings
 
 
