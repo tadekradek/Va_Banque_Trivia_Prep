@@ -17,6 +17,7 @@ from features.vabanque_engine.question_flow import (
 )
 from features.vabanque_engine.saved_categories import (
     CSV_HEADERS,
+    ForbiddenCategoryRecord,
     load_saved_categories,
     save_category,
 )
@@ -135,6 +136,85 @@ def test_save_category_writes_level_columns_and_matching_csv_export(tmp_path):
     assert saved_records[0].questions == QUESTIONS
 
 
+def test_save_category_persists_token_usage_and_cost(tmp_path):
+    from services.ai import GPT_6_LUNA_MODEL
+
+    database_path = tmp_path / "saved_categories.sqlite3"
+    csv_path = tmp_path / "saved_categories.csv"
+    usage = (
+        {
+            "model": GPT_6_LUNA_MODEL,
+            "input_tokens": 100,
+            "cached_input_tokens": 10,
+            "cache_write_tokens": 5,
+            "output_tokens": 20,
+            "reasoning_tokens": 4,
+        },
+    )
+    forbidden_categories = (
+        ForbiddenCategoryRecord(
+            category_path="Earlier category > Specific topic",
+            similarity=0.875,
+            answers=("Earlier answer", "Another answer"),
+        ),
+    )
+
+    record_id = save_category(
+        "A generated category",
+        "Level one",
+        QUESTIONS,
+        token_usage=usage,
+        forbidden_categories=forbidden_categories,
+        database_path=database_path,
+        csv_path=csv_path,
+    )
+
+    saved_record = load_saved_categories(database_path)[0]
+    assert saved_record.record_id == record_id
+    assert saved_record.token_usage_summary.input_tokens == 100
+    assert saved_record.token_usage_summary.output_tokens == 20
+    assert saved_record.token_usage_summary.reasoning_tokens == 4
+    assert saved_record.token_usage_summary.gpt_6_luna_cost_usd == (
+        saved_record.token_usage[0]["cost_usd"]
+    )
+    assert saved_record.token_usage_summary.gpt_6_luna_cost_usd > 0
+    assert saved_record.forbidden_categories == forbidden_categories
+
+    with csv_path.open(encoding="utf-8-sig", newline="") as csv_file:
+        exported_record = next(csv.DictReader(csv_file))
+    assert exported_record["input_tokens"] == "100"
+    assert float(exported_record["gpt_6_luna_cost_usd"]) > 0
+    assert json.loads(exported_record["token_usage_json"])[0]["cost_usd"] > 0
+    assert json.loads(exported_record["forbidden_categories_json"]) == [
+        {
+            "category_path": "Earlier category > Specific topic",
+            "similarity": 0.875,
+            "answers": ["Earlier answer", "Another answer"],
+        }
+    ]
+
+
+def test_save_category_uses_deepest_hierarchy_name(tmp_path):
+    database_path = tmp_path / "saved_categories.sqlite3"
+    csv_path = tmp_path / "saved_categories.csv"
+
+    record_id = save_category(
+        "Polska > Ustrój Polski > Urzędy",
+        "Polska",
+        QUESTIONS,
+        database_path=database_path,
+        csv_path=csv_path,
+    )
+
+    saved_record = load_saved_categories(database_path)[0]
+    assert saved_record.record_id == record_id
+    assert saved_record.category == "Urzędy"
+
+    with csv_path.open(encoding="utf-8-sig", newline="") as csv_file:
+        exported_rows = list(csv.DictReader(csv_file))
+    assert exported_rows[0]["category"] == "Urzędy"
+
+
 def test_load_saved_categories_returns_empty_for_uninitialized_database(
     tmp_path,
 ):
@@ -155,7 +235,12 @@ def test_save_category_rejects_incomplete_question_lists(tmp_path):
 def test_question_flow_controls_generate_graph_and_clear_workflow(monkeypatch):
     saved_categories = []
 
-    def fake_save_category(category, level_1_hierarchy, questions):
+    def fake_save_category(
+        category,
+        level_1_hierarchy,
+        questions,
+        **_kwargs,
+    ):
         saved_categories.append((category, level_1_hierarchy, questions))
         return 42
 
@@ -317,7 +402,12 @@ def test_automatic_population_runs_agents_in_order_and_saves_category(
             incomplete_details=None,
         )
 
-    def fake_save_category(category, level_1_hierarchy, questions):
+    def fake_save_category(
+        category,
+        level_1_hierarchy,
+        questions,
+        **_kwargs,
+    ):
         saved_categories.append((category, level_1_hierarchy, questions))
         return 73
 

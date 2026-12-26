@@ -61,6 +61,63 @@ def test_create_response_passes_explicit_configuration(monkeypatch):
     }
 
 
+@pytest.mark.parametrize(
+    ("prompt_cache_mode", "expected_mode"),
+    (("explicit", "explicit"), ("implicit", "implicit")),
+)
+def test_gpt_6_luna_passes_prompt_cache_mode(
+    monkeypatch,
+    prompt_cache_mode,
+    expected_mode,
+):
+    calls = {}
+
+    class FakeResponses:
+        def create(self, **kwargs):
+            calls.update(kwargs)
+            return "response"
+
+    monkeypatch.setattr(
+        "services.ai.OpenAI",
+        lambda *, api_key: SimpleNamespace(responses=FakeResponses()),
+    )
+
+    create_response(
+        api_key="test-key",
+        model="gpt-6-luna",
+        instructions="Study",
+        input="Question",
+        max_output_tokens=500,
+        prompt_cache_mode=prompt_cache_mode,
+    )
+
+    assert calls["prompt_cache_options"] == {"mode": expected_mode}
+
+
+def test_gpt_6_luna_prompt_cache_defaults_to_explicit(monkeypatch):
+    calls = {}
+
+    class FakeResponses:
+        def create(self, **kwargs):
+            calls.update(kwargs)
+            return "response"
+
+    monkeypatch.setattr(
+        "services.ai.OpenAI",
+        lambda *, api_key: SimpleNamespace(responses=FakeResponses()),
+    )
+
+    create_response(
+        api_key="test-key",
+        model="gpt-6-luna",
+        instructions="Study",
+        input="Question",
+        max_output_tokens=500,
+    )
+
+    assert calls["prompt_cache_options"] == {"mode": "explicit"}
+
+
 def test_create_response_can_enable_web_search_tools(monkeypatch):
     calls = {}
 

@@ -38,6 +38,7 @@ from shared.openai_ui import (
 
 
 _SETTINGS_KEY_PREFIX = "vabanque_engine_v2_custom_category_generator"
+_EXPANDED_KEY = f"{_SETTINGS_KEY_PREFIX}_expanded"
 _CATEGORY_TITLE_KEY = f"{_SETTINGS_KEY_PREFIX}_category_title"
 _CATEGORY_CONTEXT_KEY = f"{_SETTINGS_KEY_PREFIX}_category_context"
 _ERROR_KEY = f"{_SETTINGS_KEY_PREFIX}_error"
@@ -57,6 +58,9 @@ _DEFAULT_INSTRUCTIONS = (
 def render(
     domains: tuple[Domain, ...],
     *,
+    on_new_category: Callable[[], None],
+    sent_category_context: AnswerTypePromptContext | None,
+    sent_status: str | None,
     on_send_to_type_answer: Callable[
         [AnswerTypePromptContext, str],
         None,
@@ -65,7 +69,10 @@ def render(
     initialize_max_output_token_defaults(_SETTINGS_KEY_PREFIX)
     _initialise_model_context()
 
-    with st.expander("Custom category", expanded=False):
+    with st.expander(
+        "Custom category",
+        expanded=bool(st.session_state.get(_EXPANDED_KEY, False)),
+    ):
         _render_context_update_status()
         (
             model,
@@ -91,6 +98,7 @@ def render(
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
             verbosity=verbosity,
+            prompt_cache_mode=ai.prompt_cache_mode,
             instructions=instructions,
             context_message=model_context,
             thinking_enabled=ai.thinking_enabled,
@@ -103,13 +111,14 @@ def render(
             max_chars=500,
             placeholder="For example: Rivers of France",
         )
-        if st.button(
+        st.button(
             "Send category and examples to generator",
             key=f"{_SETTINGS_KEY_PREFIX}_send",
             type="primary",
             disabled=not category_title.strip() or not model_context.strip(),
-        ):
-            _queue_category_request(category_title)
+            on_click=_start_category_request,
+            args=(category_title, on_new_category),
+        )
 
         if not model_context.strip():
             st.error(
@@ -161,14 +170,42 @@ def render(
                 )
             else:
                 st.button(
-                    "Send generated category to Type of Answers Generator GPT",
+                    "Send Category to Type of Answers Generator GPT and "
+                    "Forbidden Questions",
                     key=f"{_SETTINGS_KEY_PREFIX}_send_to_type_answer",
-                    on_click=on_send_to_type_answer,
-                    args=(category_context, main_category_id),
+                    on_click=_send_custom_category_to_type_answer,
+                    args=(
+                        on_send_to_type_answer,
+                        category_context,
+                        main_category_id,
+                    ),
                     type="primary",
                 )
+                if (
+                    sent_status
+                    and sent_category_context == category_context
+                ):
+                    st.success(sent_status)
 
         _render_context_versions()
+
+
+def _start_category_request(
+    category_title: str,
+    on_new_category: Callable[[], None],
+) -> None:
+    st.session_state[_EXPANDED_KEY] = True
+    on_new_category()
+    _queue_category_request(category_title)
+
+
+def _send_custom_category_to_type_answer(
+    on_send_to_type_answer: Callable[[AnswerTypePromptContext, str], None],
+    category_context: AnswerTypePromptContext,
+    main_category_id: str,
+) -> None:
+    st.session_state[_EXPANDED_KEY] = True
+    on_send_to_type_answer(category_context, main_category_id)
 
 
 def generation_settings(reasoning_effort: str) -> OpenAIChatSettings:
@@ -178,6 +215,7 @@ def generation_settings(reasoning_effort: str) -> OpenAIChatSettings:
         max_output_tokens=ai.max_output_tokens,
         reasoning_effort=reasoning_effort,
         verbosity=ai.verbosity,
+        prompt_cache_mode=ai.prompt_cache_mode,
         instructions=st.session_state.get(
             f"{_SETTINGS_KEY_PREFIX}_instructions",
             _DEFAULT_INSTRUCTIONS,
@@ -188,6 +226,18 @@ def generation_settings(reasoning_effort: str) -> OpenAIChatSettings:
         ),
         thinking_enabled=ai.thinking_enabled,
         history_turns=ai.history_turns,
+    )
+
+
+def collect_token_usage_records() -> tuple[dict[str, object], ...]:
+    messages = st.session_state.get(f"{_SETTINGS_KEY_PREFIX}_messages", ())
+    if not isinstance(messages, (list, tuple)):
+        return ()
+    return tuple(
+        message["usage"]
+        for message in messages
+        if isinstance(message, dict)
+        and isinstance(message.get("usage"), dict)
     )
 
 

@@ -16,6 +16,13 @@ from features.vabanque_engine.question_flow import (
     QUESTION_COUNT,
     parse_generated_question,
 )
+from features.vabanque_engine.saved_categories import (
+    FORBIDDEN_CATEGORIES_COLUMN,
+    ForbiddenCategoryRecord,
+    normalize_forbidden_categories,
+    parse_forbidden_categories,
+    serialize_forbidden_categories,
+)
 from features.vabanque_engine_v2.config import ROUND_CATEGORY_COUNT
 from services.ai import GPT_6_LUNA_MODEL, calculate_token_cost
 from shared.config import DATA_DIR, DATABASE_DIR
@@ -43,6 +50,7 @@ CSV_HEADERS = (
     *QUESTION_COLUMNS,
     *TOKEN_SUMMARY_COLUMNS,
     "token_usage_json",
+    FORBIDDEN_CATEGORIES_COLUMN,
 )
 
 
@@ -61,6 +69,7 @@ class SavedRoundCategory:
     questions: tuple[GeneratedQuestion, ...]
     token_usage: tuple[dict[str, object], ...] = ()
     token_summary: TokenUsageSummary | None = None
+    forbidden_categories: tuple[ForbiddenCategoryRecord, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -110,6 +119,7 @@ def load_saved_rounds(
             _column_or_default(category_columns, column)
             for column in (
                 "token_usage_json",
+                FORBIDDEN_CATEGORIES_COLUMN,
                 "input_tokens",
                 "output_tokens",
                 "reasoning_tokens",
@@ -138,11 +148,12 @@ def load_saved_rounds(
             for index in range(QUESTION_COUNT)
         )
         token_usage = _parse_token_usage(row[9])
+        forbidden_categories = parse_forbidden_categories(row[10])
         token_summary = TokenUsageSummary(
-            input_tokens=_optional_token_count(row[10]),
-            output_tokens=_optional_token_count(row[11]),
-            reasoning_tokens=_optional_token_count(row[12]),
-            gpt_6_luna_cost_usd=_optional_cost(row[13]),
+            input_tokens=_optional_token_count(row[11]),
+            output_tokens=_optional_token_count(row[12]),
+            reasoning_tokens=_optional_token_count(row[13]),
+            gpt_6_luna_cost_usd=_optional_cost(row[14]),
         )
         if token_usage and not any(
             value is not None
@@ -160,6 +171,7 @@ def load_saved_rounds(
             questions=questions,
             token_usage=token_usage,
             token_summary=token_summary,
+            forbidden_categories=forbidden_categories,
         )
         if record_id not in grouped:
             grouped[record_id] = (saved_at, [])
@@ -201,6 +213,7 @@ def save_round(
                 for question in category.questions
             ),
             _add_costs_to_usage(category.token_usage),
+            serialize_forbidden_categories(category.forbidden_categories),
         )
         for category in categories
     )
@@ -213,10 +226,14 @@ def save_round(
             *QUESTION_COLUMNS,
             *TOKEN_SUMMARY_COLUMNS,
             "token_usage_json",
+            FORBIDDEN_CATEGORIES_COLUMN,
         )
     )
     placeholders = ", ".join(
-        "?" for _ in range(4 + QUESTION_COUNT + len(TOKEN_SUMMARY_COLUMNS) + 1)
+        "?"
+        for _ in range(
+            4 + QUESTION_COUNT + len(TOKEN_SUMMARY_COLUMNS) + 2
+        )
     )
 
     previous_csv = csv_path.read_bytes() if csv_path.is_file() else None
@@ -246,11 +263,13 @@ def save_round(
                         _summarize_token_usage(token_usage)
                     ),
                     json.dumps(token_usage, ensure_ascii=False),
+                    forbidden_categories_json,
                 )
                 for position, (
                     category,
                     question_values,
                     token_usage,
+                    forbidden_categories_json,
                 ) in enumerate(prepared_categories, start=1)
             ),
         )
@@ -260,7 +279,8 @@ def save_round(
                    categories.category, categories.level_1_hierarchy,
                    {", ".join(f"categories.{column}" for column in QUESTION_COLUMNS)},
                    {", ".join(f"categories.{column}" for column in TOKEN_SUMMARY_COLUMNS)},
-                   categories.token_usage_json
+                   categories.token_usage_json,
+                   categories.{FORBIDDEN_CATEGORIES_COLUMN}
             FROM {ROUND_TABLE_NAME} AS rounds
             JOIN {CATEGORY_TABLE_NAME} AS categories
               ON categories.round_id = rounds.id
@@ -299,6 +319,11 @@ def _normalize_round_categories(
         level_1_hierarchy = _saved_value(category, "level_1_hierarchy")
         questions = _saved_value(category, "questions")
         token_usage = _saved_value(category, "token_usage", ())
+        forbidden_categories = _saved_value(
+            category,
+            "forbidden_categories",
+            (),
+        )
         if (
             not isinstance(category_name, str)
             or not category_name.strip()
@@ -314,6 +339,9 @@ def _normalize_round_categories(
             )
         if not isinstance(token_usage, (tuple, list)):
             raise ValueError("Token usage records must be dictionaries.")
+        forbidden_categories = normalize_forbidden_categories(
+            forbidden_categories
+        )
 
         normalized_categories.append(
             SavedRoundCategory(
@@ -327,6 +355,7 @@ def _normalize_round_categories(
                     )
                 ),
                 token_usage=tuple(token_usage),
+                forbidden_categories=forbidden_categories,
             )
         )
     return tuple(normalized_categories)
@@ -384,6 +413,7 @@ def _validate_round(categories: tuple[SavedRoundCategory, ...]) -> None:
             )
         if any(not isinstance(usage, dict) for usage in category.token_usage):
             raise ValueError("Token usage records must be dictionaries.")
+        normalize_forbidden_categories(category.forbidden_categories)
 
 
 def _ensure_schema(connection: sqlite3.Connection) -> None:
@@ -408,6 +438,7 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
             question_3 TEXT NOT NULL,
             question_4 TEXT NOT NULL,
             question_5 TEXT NOT NULL,
+            forbidden_categories_json TEXT NOT NULL DEFAULT '[]',
             PRIMARY KEY (round_id, category_position)
         )
         """
@@ -424,6 +455,7 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
         "reasoning_tokens": "INTEGER",
         "gpt_6_luna_cost_usd": "REAL",
         "token_usage_json": "TEXT NOT NULL DEFAULT '[]'",
+        FORBIDDEN_CATEGORIES_COLUMN: "TEXT NOT NULL DEFAULT '[]'",
     }
     for column, definition in new_columns.items():
         if column not in existing_columns:
@@ -436,7 +468,7 @@ def _ensure_schema(connection: sqlite3.Connection) -> None:
 def _column_or_default(columns: set[str], column: str) -> str:
     if column in columns:
         return f"categories.{column}"
-    if column == "token_usage_json":
+    if column in ("token_usage_json", FORBIDDEN_CATEGORIES_COLUMN):
         return "'[]'"
     return "NULL"
 

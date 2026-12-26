@@ -216,6 +216,15 @@
     }
 
     finishedScreen.classList.add("hidden");
+    const finalPlaceholder = document.getElementById("final-placeholder");
+    if (state.current_round === 3 && state.selected_question_id === null) {
+      document.getElementById("question-board").classList.add("hidden");
+      document.getElementById("selected-question").classList.add("hidden");
+      finalPlaceholder.classList.remove("hidden");
+      questionScreen.classList.remove("hidden");
+      return;
+    }
+    finalPlaceholder.classList.add("hidden");
     if (state.selected_question_id === null) {
       document.getElementById("selected-question").classList.add("hidden");
       renderBoard(state);
@@ -228,11 +237,15 @@
     board.classList.add("hidden");
     questionScreen.classList.remove("hidden");
     const selected = document.getElementById("selected-question");
+    const isPremia = Boolean(state.is_premia_question);
+    selected.classList.toggle("is-premia", isPremia);
     selected.classList.remove("hidden");
     document.getElementById("selected-category").textContent =
       state.selected_category || "";
     document.getElementById("selected-label").textContent =
-      `${state.selected_question.label} — ${state.selected_question.points}`;
+      state.current_round === 3
+        ? "Final Question"
+        : `${state.selected_question.label} — ${state.selected_question.points}`;
     const questionText = document.getElementById("question-text");
     questionText.textContent = state.question_text;
     questionText.classList.toggle("hidden", !state.question_revealed);
@@ -281,6 +294,11 @@
       }
     }
 
+    if (state.current_round === 3) {
+      renderAnimationFinalStage(state);
+      return;
+    }
+
     if (state.selected_question_id !== null) {
       renderAnimationSelectedQuestion(state);
       return;
@@ -326,6 +344,7 @@
     const questionId = state.selected_question_id;
     const isPremia = Boolean(state.is_premia_question);
     selected.classList.toggle("is-premia", isPremia);
+    selected.classList.remove("is-final");
 
     welcome.classList.add("hidden");
     questionScreen.classList.remove("hidden");
@@ -390,6 +409,10 @@
 
     const questionText = document.getElementById("question-text");
     questionText.textContent = state.question_text;
+    document.getElementById("selected-category").textContent =
+      state.selected_category || "";
+    document.getElementById("selected-label").textContent =
+      `${state.selected_question.label} — ${state.selected_question.points}`;
     if (isPremia) {
       const premiaTitle = document.getElementById("premia-title");
       premiaTitle.classList.remove("hidden");
@@ -404,6 +427,50 @@
       selected.classList.remove("premia-question-revealed");
       questionText.classList.toggle("hidden", !state.question_revealed);
     }
+  }
+
+  function renderAnimationFinalStage(state) {
+    cancelBoardIntro();
+    animationSelectedQuestionId = null;
+    introGameId = state.game_id || "";
+    const welcome = document.getElementById("welcome-screen");
+    const questionScreen = document.getElementById("question-screen");
+    const board = document.getElementById("question-board");
+    const intro = document.getElementById("board-intro");
+    const finalScreen = document.getElementById("final-screen");
+    const selected = document.getElementById("selected-question");
+    const questionId = state.selected_question_id;
+
+    welcome.classList.add("hidden");
+    questionScreen.classList.remove("hidden");
+    board.classList.add("hidden");
+    intro.classList.add("hidden");
+    document.getElementById("premia-title").classList.add("hidden");
+
+    if (questionId === "final_question") {
+      finalScreen.classList.add("hidden");
+      selected.classList.remove("hidden", "is-popping", "is-premia");
+      selected.classList.add("is-final");
+      document.getElementById("selected-category").textContent =
+        state.selected_category || "";
+      document.getElementById("selected-label").textContent = "Final Question";
+      const questionText = document.getElementById("question-text");
+      questionText.textContent = state.question_text || "";
+      questionText.classList.toggle("hidden", !state.question_revealed);
+      return;
+    }
+
+    selected.classList.add("hidden");
+    selected.classList.remove("is-final", "is-premia", "is-popping");
+    const finalTitle = document.getElementById("final-title");
+    const finalCategory = document.getElementById("final-category");
+    finalTitle.textContent = "FINAL";
+    finalCategory.textContent = state.final_category?.category || "";
+    finalScreen.classList.remove("hidden");
+    finalScreen.classList.toggle(
+      "is-revealed",
+      Boolean(state.final_category_revealed),
+    );
   }
 
   function hasCompletedBoardIntro(animationId) {
@@ -507,7 +574,7 @@
         const cell = document.createElement("div");
         cell.className = "board-cell board-question";
         cell.dataset.questionId = id;
-        cell.dataset.points = `${question * 100}`;
+        cell.dataset.points = `${question * 100 * (state.current_round === 2 ? 2 : 1)}`;
         cell.classList.toggle("used", used.has(id));
         cell.textContent =
           used.has(id) || concealedQuestionIds.has(id)

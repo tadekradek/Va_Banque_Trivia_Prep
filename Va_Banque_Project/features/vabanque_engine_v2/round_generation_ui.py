@@ -5,9 +5,13 @@ from dataclasses import replace
 from typing import Callable
 
 import streamlit as st
+
 from dotenv import load_dotenv
 
 from features.free_chat.ui import OpenAIChatSettings
+from features.vabanque_engine.forbidden_categories_ui import (
+    render_forbidden_categories,
+)
 from features.vabanque_engine.data import Domain
 from features.vabanque_engine_v2 import custom_category_ui, question_generator_ui
 from features.vabanque_engine_v2.config import (
@@ -30,6 +34,7 @@ from shared.config import PROJECT_DIR
 _ROUND_MODE_KEY = "vabanque_engine_v2_full_round_mode"
 _ROUND_REASONING_KEY = "vabanque_engine_v2_full_round_reasoning_effort"
 _ROUND_RESULTS_KEY = "vabanque_engine_v2_full_round_results"
+_ROUND_CATEGORY_SLOTS_KEY = "vabanque_engine_v2_full_round_category_slots"
 _ROUND_FAILURES_KEY = "vabanque_engine_v2_full_round_failures"
 _ROUND_WARNINGS_KEY = "vabanque_engine_v2_full_round_retry_warnings"
 _ROUND_MISSING_TOPICS_KEY = "vabanque_engine_v2_full_round_missing_topics"
@@ -176,11 +181,31 @@ def render(
                     _render_random_controls()
                 )
             generation_topics = ()
-            input_error = _round_input_error(
-                mode,
-                generation_topics,
-                len(level1_domains),
-            )
+            if has_attempted:
+                results = st.session_state.get(_ROUND_RESULTS_KEY, ())
+                completed_root_names = {
+                    result.level_1_hierarchy.strip().casefold()
+                    for result in results
+                }
+                missing_count = ROUND_CATEGORY_COUNT - len(results)
+                available_root_count = sum(
+                    domain.domain_name.casefold()
+                    not in completed_root_names
+                    for domain in level1_domains
+                )
+                input_error = (
+                    f"Only {available_root_count} unused Level 1 "
+                    f"categories remain for {missing_count} outstanding "
+                    "categories."
+                    if available_root_count < missing_count
+                    else None
+                )
+            else:
+                input_error = _round_input_error(
+                    mode,
+                    generation_topics,
+                    len(level1_domains),
+                )
 
         reasoning_effort = st.selectbox(
             "Model reasoning level",
@@ -204,7 +229,7 @@ def render(
 
         progress_display = st.empty()
         has_attempted = _has_round_attempt()
-        if mode == "suggested" and has_attempted:
+        if mode in {"suggested", "random"} and has_attempted:
             missing_count = ROUND_CATEGORY_COUNT - len(
                 st.session_state.get(_ROUND_RESULTS_KEY, ())
             )
@@ -471,6 +496,23 @@ def _run_round_generation(
 ) -> None:
     if not additional:
         _clear_round_results()
+    previous_results = (
+        tuple(st.session_state.get(_ROUND_RESULTS_KEY, ()))
+        if additional
+        else ()
+    )
+    previous_slots = (
+        tuple(st.session_state.get(_ROUND_CATEGORY_SLOTS_KEY, ()))
+        if additional
+        else ()
+    )
+    if len(previous_slots) != len(previous_results):
+        previous_slots = tuple(range(len(previous_results)))
+    missing_slots = tuple(
+        slot
+        for slot in range(ROUND_CATEGORY_COUNT)
+        if slot not in previous_slots
+    )
     current_step = ["Preparing full-round generation"]
 
     def set_step(step: str) -> None:
@@ -502,10 +544,51 @@ def _run_round_generation(
             previous_questions_mode = DEFAULT_PREVIOUS_QUESTIONS_MODE
 
         if mode == "random":
+            previous_results = (
+                st.session_state.get(_ROUND_RESULTS_KEY, ())
+                if additional
+                else ()
+            )
+            completed_root_names = {
+                result.level_1_hierarchy.strip().casefold()
+                for result in previous_results
+            }
+            excluded_root_ids = tuple(
+                domain.domain_id
+                for domain in domains
+                if domain.hierarchy_level == 1
+                and domain.domain_name.casefold() in completed_root_names
+            )
+            random_level2_probabilities = (
+                tuple(
+                    float(
+                        st.session_state.get(
+                            f"{_LEVEL2_PROBABILITY_KEY_PREFIX}_{index}",
+                            1.0,
+                        )
+                    )
+                    for index in range(1, ROUND_CATEGORY_COUNT + 1)
+                )
+                if additional
+                else level2_probabilities
+            )
+            random_level3_probabilities = (
+                tuple(
+                    float(
+                        st.session_state.get(
+                            f"{_LEVEL3_PROBABILITY_KEY_PREFIX}_{index}",
+                            1.0,
+                        )
+                    )
+                    for index in range(1, ROUND_CATEGORY_COUNT + 1)
+                )
+                if additional
+                else level3_probabilities
+            )
             result = run_random_round(
                 domains=domains,
-                level2_probabilities=level2_probabilities,
-                level3_probabilities=level3_probabilities,
+                level2_probabilities=random_level2_probabilities,
+                level3_probabilities=random_level3_probabilities,
                 type_settings=type_settings,
                 question_settings=question_settings,
                 previous_questions_mode=previous_questions_mode,
@@ -514,6 +597,13 @@ def _run_round_generation(
                 type_api_key=type_api_key,
                 question_api_key=question_api_key,
                 set_step=set_step,
+                excluded_level1_ids=excluded_root_ids,
+                category_count=(
+                    ROUND_CATEGORY_COUNT - len(previous_results)
+                ),
+                slot_indices=(
+                    missing_slots if additional else None
+                ),
             )
         else:
             custom_settings = custom_category_ui.generation_settings(
@@ -539,6 +629,9 @@ def _run_round_generation(
                 type_api_key=type_api_key,
                 question_api_key=question_api_key,
                 set_step=set_step,
+                topic_slot_indices=(
+                    missing_slots if additional else None
+                ),
             )
     except (*AI_API_ERRORS, OSError, sqlite3.Error, ValueError) as error:
         st.session_state[_ROUND_ERROR_KEY] = (
@@ -549,13 +642,17 @@ def _run_round_generation(
         return
 
     if additional:
-        previous_results = st.session_state.get(_ROUND_RESULTS_KEY, ())
         previous_failures = st.session_state.get(_ROUND_FAILURES_KEY, ())
         previous_warnings = st.session_state.get(_ROUND_WARNINGS_KEY, ())
-        st.session_state[_ROUND_RESULTS_KEY] = (
-            *previous_results,
-            *result.categories,
+        results_by_slot = dict(zip(previous_slots, previous_results))
+        results_by_slot.update(
+            zip(result.category_slots, result.categories)
         )
+        category_slots = tuple(sorted(results_by_slot))
+        st.session_state[_ROUND_RESULTS_KEY] = tuple(
+            results_by_slot[slot] for slot in category_slots
+        )
+        st.session_state[_ROUND_CATEGORY_SLOTS_KEY] = category_slots
         st.session_state[_ROUND_FAILURES_KEY] = result.failures
         st.session_state[_ROUND_WARNINGS_KEY] = (
             *previous_warnings,
@@ -569,7 +666,14 @@ def _run_round_generation(
             int(st.session_state.get(_ROUND_RETRY_COUNT_KEY, 0)) + 1
         )
     else:
-        st.session_state[_ROUND_RESULTS_KEY] = result.categories
+        category_slots = tuple(sorted(result.category_slots))
+        results_by_slot = dict(
+            zip(result.category_slots, result.categories)
+        )
+        st.session_state[_ROUND_RESULTS_KEY] = tuple(
+            results_by_slot[slot] for slot in category_slots
+        )
+        st.session_state[_ROUND_CATEGORY_SLOTS_KEY] = category_slots
         st.session_state[_ROUND_FAILURES_KEY] = result.failures
         st.session_state[_ROUND_WARNINGS_KEY] = result.warnings
         st.session_state[_ROUND_RETRY_COUNT_KEY] = 0
@@ -597,6 +701,13 @@ def _render_round_results(
     for index, result in enumerate(results, start=1):
         with st.expander(f"{index}. {result.category}", expanded=False):
             st.caption(f"Level 1: {result.level_1_hierarchy}")
+            render_forbidden_categories(
+                result.forbidden_categories,
+                title=(
+                    f"Forbidden categories and answers for "
+                    f"{result.category}"
+                ),
+            )
             for question_number, question in enumerate(
                 result.questions,
                 start=1,
@@ -645,6 +756,7 @@ def _save_current_round(results: tuple[object, ...]) -> None:
                 level_1_hierarchy=result.level_1_hierarchy,
                 questions=result.questions,
                 token_usage=result.token_usage,
+                forbidden_categories=result.forbidden_categories,
             )
             for result in results
         )
@@ -662,6 +774,7 @@ def _save_current_round(results: tuple[object, ...]) -> None:
 def _clear_round_results() -> None:
     for key in (
         _ROUND_RESULTS_KEY,
+        _ROUND_CATEGORY_SLOTS_KEY,
         _ROUND_FAILURES_KEY,
         _ROUND_WARNINGS_KEY,
         _ROUND_MISSING_TOPICS_KEY,

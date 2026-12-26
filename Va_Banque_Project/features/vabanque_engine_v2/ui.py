@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from pathlib import Path
 
 import streamlit as st
@@ -17,6 +18,9 @@ from features.vabanque_engine.question_flow import (
     parse_generated_question,
 )
 from features.vabanque_engine.saved_categories import save_category
+from features.vabanque_engine.forbidden_categories_ui import (
+    render_forbidden_categories,
+)
 from features.vabanque_engine_v2.answer_types import (
     DrawnAnswerType,
     GeneratedAnswerTypeGroup,
@@ -61,8 +65,9 @@ from features.vabanque_engine_v2.type_generation_log import (
 from features.vabanque_engine_v2.question_generator_ui import (
     clear_generator_state,
     initialize_max_output_token_defaults,
+    queue_types_for_question_generator,
     render as render_question_generator,
-    send_types_to_question_generator,
+    render_forbidden_answer_step,
 )
 from features.vabanque_engine_v2.question_flow import (
     QuestionFlow as V2QuestionFlow,
@@ -96,6 +101,7 @@ _DESCEND_PROBABILITY_DEFAULT_VERSION_KEY = (
     "vabanque_engine_v2_descend_probability_default_version"
 )
 _RESULTS_KEY = "vabanque_engine_v2_generated_categories"
+_PHASE1_EXPANDED_KEY = "vabanque_engine_v2_phase1_expanded"
 _PREVIOUS_DESCEND_PROBABILITY_DEFAULT = 0.5
 _DEFAULT_DESCEND_PROBABILITY = 1.0
 _TYPE_ANSWER_SETTINGS_KEY_PREFIX = (
@@ -117,6 +123,7 @@ _TYPE_ANSWER_LEGACY_RESPONSE_KEY = (
 _TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY = (
     "vabanque_engine_v2_type_answer_generation_in_progress"
 )
+_TYPE_ANSWER_EXPANDED_KEY = "vabanque_engine_v2_type_answer_expanded"
 _TYPE_ANSWER_GROUPS_KEY = "vabanque_engine_v2_type_answer_groups"
 _TYPE_ANSWER_DRAWS_KEY = "vabanque_engine_v2_type_answer_draws"
 _TYPE_ANSWER_ERROR_KEY = "vabanque_engine_v2_type_answer_error"
@@ -125,6 +132,9 @@ _TYPE_ANSWER_LOG_ERROR_KEY = (
 )
 _TYPE_ANSWER_SENT_STATUS_KEY = (
     "vabanque_engine_v2_type_answer_sent_status"
+)
+_CATEGORY_INITIAL_TOKEN_USAGE_KEY = (
+    "vabanque_engine_v2_category_initial_token_usage"
 )
 _TYPE_ANSWER_GENERATION_ATTEMPTS_KEY = (
     "vabanque_engine_v2_type_answer_generation_attempts"
@@ -183,6 +193,9 @@ _AUTOMATIC_STATUS_KEY = "vabanque_engine_v2_automatic_population_status"
 _AUTOMATIC_ERROR_KEY = "vabanque_engine_v2_automatic_population_error"
 _AUTOMATIC_STEP_KEY = "vabanque_engine_v2_automatic_population_step"
 _AUTOMATIC_GRAPH_KEY = "vabanque_engine_v2_automatic_population_graph"
+_AUTOMATIC_FORBIDDEN_CATEGORIES_KEY = (
+    "vabanque_engine_v2_automatic_population_forbidden_categories"
+)
 _AUTOMATIC_USAGE_KEY = "vabanque_engine_v2_automatic_population_usage"
 _AUTOMATIC_DURATION_KEY = "vabanque_engine_v2_automatic_population_duration"
 _AUTOMATIC_WARNINGS_KEY = "vabanque_engine_v2_automatic_population_warnings"
@@ -191,6 +204,7 @@ _AUTOMATIC_TRANSIENT_KEYS = (
     _AUTOMATIC_ERROR_KEY,
     _AUTOMATIC_STEP_KEY,
     _AUTOMATIC_GRAPH_KEY,
+    _AUTOMATIC_FORBIDDEN_CATEGORIES_KEY,
     _AUTOMATIC_USAGE_KEY,
     _AUTOMATIC_DURATION_KEY,
     _AUTOMATIC_WARNINGS_KEY,
@@ -248,7 +262,10 @@ def render() -> None:
     )
     st.session_state[_COUNT_VALUE_KEY] = st.session_state[_COUNT_KEY]
 
-    with st.expander("Phase 1 Generation", expanded=False):
+    with st.expander(
+        "Phase 1 Generation",
+        expanded=bool(st.session_state.get(_PHASE1_EXPANDED_KEY, False)),
+    ):
         st.subheader("Category probabilities")
         column_widths = (1.5, 2, 2, 2)
         headings = st.columns(column_widths, gap="large")
@@ -304,40 +321,58 @@ def render() -> None:
             f"{sum(weight > 0 for weight in weights.values())}."
         )
 
-    custom_category_ui.render(
-        domains,
-        on_send_to_type_answer=_send_category_to_type_answer_generator,
-    )
+        st.subheader("Generate categories")
+        st.number_input(
+            "Number of categories",
+            min_value=1,
+            max_value=max_count,
+            step=1,
+            key=_COUNT_KEY,
+            on_change=_save_category_count,
+            help=(
+                "A level-1 category can appear only once. The maximum updates "
+                "when a category's weight is set to 0."
+            ),
+        )
+        if st.button(
+            "Generate categories",
+            key="vabanque_engine_v2_generate_categories",
+            type="primary",
+            on_click=_prepare_phase1_generation,
+        ):
+            st.session_state[_RESULTS_KEY] = generate_categories(
+                domains,
+                weights,
+                st.session_state[_LEVEL2_PROBABILITIES_KEY],
+                st.session_state[_LEVEL3_PROBABILITIES_KEY],
+                int(st.session_state[_COUNT_KEY]),
+            )
 
-    st.subheader("Generate categories")
-    st.number_input(
-        "Number of categories",
-        min_value=1,
-        max_value=max_count,
-        step=1,
-        key=_COUNT_KEY,
-        on_change=_save_category_count,
-        help=(
-            "A level-1 category can appear only once. The maximum updates "
-            "when a category's weight is set to 0."
-        ),
-    )
-    if st.button(
-        "Generate categories",
-        key="vabanque_engine_v2_generate_categories",
-        type="primary",
-        on_click=_reset_new_category_flow,
-    ):
-        st.session_state[_RESULTS_KEY] = generate_categories(
-            domains,
-            weights,
-            st.session_state[_LEVEL2_PROBABILITIES_KEY],
-            st.session_state[_LEVEL3_PROBABILITIES_KEY],
-            int(st.session_state[_COUNT_KEY]),
+        _render_generated_categories(
+            st.session_state.get(_RESULTS_KEY, ())
         )
 
-    _render_generated_categories(st.session_state.get(_RESULTS_KEY, ()))
+    sent_category_context = st.session_state.get(
+        _TYPE_ANSWER_CATEGORY_CONTEXT_KEY
+    )
+    if not isinstance(sent_category_context, AnswerTypePromptContext):
+        sent_category_context = None
+    sent_status = st.session_state.get(_TYPE_ANSWER_SENT_STATUS_KEY)
+    if not isinstance(sent_status, str):
+        sent_status = None
+
+    custom_category_ui.render(
+        domains,
+        on_new_category=_reset_for_custom_category_generation,
+        sent_category_context=sent_category_context,
+        sent_status=sent_status,
+        on_send_to_type_answer=(
+            _send_custom_category_to_type_answer_generator
+        ),
+    )
+
     _render_type_answer_generator()
+    render_forbidden_answer_step()
     render_question_generator()
     if not (
         st.session_state.get(_AUTOMATIC_STATUS_KEY)
@@ -649,13 +684,45 @@ def _render_generated_categories(
         return
 
     st.button(
-        "Send category to Type of Answers Generator GPT",
+        "Send Category to Type of Answers Generator GPT and "
+        "Forbidden Questions",
         key="vabanque_engine_v2_send_category_to_type_answer_generator",
         type="primary",
-        on_click=_send_category_to_type_answer_generator,
+        on_click=_send_phase1_category_to_type_answer_generator,
         args=(
             prompt_context,
             selected_category.path[0].domain_id,
+        ),
+    )
+    if (
+        st.session_state.get(_TYPE_ANSWER_CATEGORY_CONTEXT_KEY)
+        == prompt_context
+    ):
+        sent_status = st.session_state.get(_TYPE_ANSWER_SENT_STATUS_KEY)
+        if isinstance(sent_status, str):
+            st.success(sent_status)
+
+
+def _send_phase1_category_to_type_answer_generator(
+    prompt_context: AnswerTypePromptContext,
+    main_category_id: str,
+) -> None:
+    st.session_state[_PHASE1_EXPANDED_KEY] = True
+    _send_category_to_type_answer_generator(
+        prompt_context,
+        main_category_id,
+    )
+
+
+def _send_custom_category_to_type_answer_generator(
+    prompt_context: AnswerTypePromptContext,
+    main_category_id: str,
+) -> None:
+    _send_category_to_type_answer_generator(
+        prompt_context,
+        main_category_id,
+        initial_token_usage=(
+            custom_category_ui.collect_token_usage_records()
         ),
     )
 
@@ -663,17 +730,22 @@ def _render_generated_categories(
 def _send_category_to_type_answer_generator(
     prompt_context: AnswerTypePromptContext,
     main_category_id: str,
+    *,
+    initial_token_usage: tuple[dict[str, object], ...] = (),
 ) -> None:
     _reset_type_answer_stage()
-    clear_generator_state()
+    clear_generator_state(clear_similarity=False)
     _clear_question_flow_results()
     _clear_automatic_population_results()
+    question_generator_ui.set_similarity_category_path(
+        prompt_context.domain_path,
+        force_reload=True,
+    )
+    st.session_state[_CATEGORY_INITIAL_TOKEN_USAGE_KEY] = tuple(
+        initial_token_usage
+    )
     st.session_state[_TYPE_ANSWER_CATEGORY_CONTEXT_KEY] = prompt_context
     st.session_state[_TYPE_ANSWER_MAIN_CATEGORY_ID_KEY] = main_category_id
-    st.session_state[_TYPE_ANSWER_SENT_STATUS_KEY] = (
-        "Category was successfully sent to the Type of Answers Generator GPT: "
-        f"{prompt_context.domain_path}."
-    )
     st.session_state[f"{_TYPE_ANSWER_KEY_PREFIX}_input_draft"] = (
         _type_answer_generation_prompt(prompt_context)
     )
@@ -705,6 +777,10 @@ def _send_category_to_type_answer_generator(
                 for answer_type in group.types
             )
         )
+    st.session_state[_TYPE_ANSWER_SENT_STATUS_KEY] = (
+        "Category was successfully sent to the Type of Answers Generator GPT: "
+        f"{prompt_context.domain_path}."
+    )
 
 
 def _type_answer_generation_prompt(
@@ -757,8 +833,10 @@ def _reset_type_answer_stage() -> None:
         _TYPE_ANSWER_ERROR_KEY,
         _TYPE_ANSWER_LOG_ERROR_KEY,
         _TYPE_ANSWER_SENT_STATUS_KEY,
+        _CATEGORY_INITIAL_TOKEN_USAGE_KEY,
         _TYPE_ANSWER_GENERATION_ATTEMPTS_KEY,
         _TYPE_ANSWER_STATUS_KEY,
+        _TYPE_ANSWER_EXPANDED_KEY,
         f"{_TYPE_ANSWER_KEY_PREFIX}_input_draft",
         f"{_TYPE_ANSWER_KEY_PREFIX}_send_message_pending",
         f"{_TYPE_ANSWER_KEY_PREFIX}_reset_prompt_pending",
@@ -782,12 +860,53 @@ def _clear_automatic_population_results() -> None:
         st.session_state.pop(key, None)
 
 
+def _collect_category_token_usage_records() -> tuple[dict[str, object], ...]:
+    usage_records: list[dict[str, object]] = []
+    initial_usage = st.session_state.get(
+        _CATEGORY_INITIAL_TOKEN_USAGE_KEY,
+        (),
+    )
+    if isinstance(initial_usage, (list, tuple)):
+        usage_records.extend(
+            usage
+            for usage in initial_usage
+            if isinstance(usage, dict)
+        )
+
+    messages = st.session_state.get(
+        f"{_TYPE_ANSWER_KEY_PREFIX}_messages",
+        (),
+    )
+    if isinstance(messages, (list, tuple)):
+        usage_records.extend(
+            message["usage"]
+            for message in messages
+            if isinstance(message, dict)
+            and isinstance(message.get("usage"), dict)
+        )
+    usage_records.extend(
+        question_generator_ui.collect_token_usage_records()
+    )
+    return tuple(usage_records)
+
+
 def _reset_new_category_flow() -> None:
     _reset_type_answer_stage()
     clear_generator_state()
     _clear_question_flow_results()
     _clear_automatic_population_results()
     st.session_state["vabanque_engine_v2_type_answer_category_selection"] = 0
+
+
+def _prepare_phase1_generation() -> None:
+    _reset_new_category_flow()
+    st.session_state.pop(_RESULTS_KEY, None)
+    st.session_state[_PHASE1_EXPANDED_KEY] = True
+
+
+def _reset_for_custom_category_generation() -> None:
+    _reset_new_category_flow()
+    st.session_state.pop(_RESULTS_KEY, None)
 
 
 def _clear_v2_generator() -> None:
@@ -841,6 +960,10 @@ def _render_question_flow_controls(
                     flow.category_name,
                     flow.level_1_hierarchy,
                     flow.questions,
+                    token_usage=_collect_category_token_usage_records(),
+                    forbidden_categories=(
+                        question_generator_ui.collect_forbidden_categories()
+                    ),
                 )
             except (OSError, sqlite3.Error, ValueError) as error:
                 st.session_state[_CATEGORY_SAVE_ERROR_KEY] = str(error)
@@ -1134,6 +1257,13 @@ def _render_automatic_population(
         graph = st.session_state.get(_AUTOMATIC_GRAPH_KEY)
         if graph:
             st.graphviz_chart(graph, width="stretch")
+            render_forbidden_categories(
+                st.session_state.get(
+                    _AUTOMATIC_FORBIDDEN_CATEGORIES_KEY,
+                    (),
+                ),
+                title="Forbidden categories and answers applied",
+            )
             _render_token_usage_summary(
                 st.session_state.get(_AUTOMATIC_USAGE_KEY, ())
             )
@@ -1301,6 +1431,13 @@ def _render_batch_population(
             st.success(
                 f"{result.level_1_hierarchy}: saved category "
                 f"'{result.category}' (record {result.record_id})."
+            )
+            render_forbidden_categories(
+                result.forbidden_categories,
+                title=(
+                    f"Forbidden categories and answers for "
+                    f"{result.category}"
+                ),
             )
             st.caption(
                 f"Processing time: "
@@ -1483,6 +1620,9 @@ def _store_automatic_population_result(
         f"(record {result.record_id}): {result.category}"
     )
     st.session_state[_AUTOMATIC_GRAPH_KEY] = result.graph_dot
+    st.session_state[_AUTOMATIC_FORBIDDEN_CATEGORIES_KEY] = (
+        result.forbidden_categories
+    )
     st.session_state[_AUTOMATIC_USAGE_KEY] = result.token_usage
     st.session_state[_AUTOMATIC_DURATION_KEY] = result.duration_seconds
     st.session_state[_AUTOMATIC_WARNINGS_KEY] = result.warnings
@@ -1526,6 +1666,7 @@ def _automatic_type_settings(
         max_output_tokens=ai.max_output_tokens,
         reasoning_effort=reasoning_effort,
         verbosity=ai.verbosity,
+        prompt_cache_mode=ai.prompt_cache_mode,
         instructions=st.session_state.get(f"{prefix}_instructions", ""),
         context_message=st.session_state.get(
             f"{prefix}_model_context",
@@ -1540,7 +1681,10 @@ def _automatic_question_settings(
     reasoning_effort: str,
 ) -> OpenAIChatSettings:
     prefix = question_generator_ui._SETTINGS_KEY_PREFIX
-    ai = read_ai_settings(prefix)
+    ai = read_ai_settings(
+        prefix,
+        default_prompt_cache_mode="implicit",
+    )
     model_context = st.session_state.get(
         f"{prefix}_model_context",
         st.session_state.get(question_generator_ui._DEFAULT_CONTEXT_KEY, ""),
@@ -1559,11 +1703,37 @@ def _automatic_question_settings(
         max_output_tokens=ai.max_output_tokens,
         reasoning_effort=reasoning_effort,
         verbosity=ai.verbosity,
+        prompt_cache_mode=ai.prompt_cache_mode,
         instructions=instructions,
         context_message="",
         thinking_enabled=ai.thinking_enabled,
         history_turns=ai.history_turns,
     )
+
+
+def generation_settings_for_round(
+    reasoning_effort: str,
+    max_output_tokens: int,
+) -> tuple[OpenAIChatSettings, OpenAIChatSettings]:
+    type_settings = replace(
+        _automatic_type_settings(reasoning_effort),
+        max_output_tokens=max_output_tokens,
+    )
+    question_settings = replace(
+        _automatic_question_settings(reasoning_effort),
+        max_output_tokens=max_output_tokens,
+    )
+    return type_settings, question_settings
+
+
+def generation_previous_questions_mode() -> str:
+    mode = st.session_state.get(
+        question_generator_ui._PREVIOUS_QUESTIONS_MODE_KEY,
+        DEFAULT_PREVIOUS_QUESTIONS_MODE,
+    )
+    if not isinstance(mode, str):
+        return DEFAULT_PREVIOUS_QUESTIONS_MODE
+    return mode
 
 
 def _render_token_usage_summary(
@@ -1623,26 +1793,25 @@ def _render_type_answer_generator() -> None:
         _TYPE_ANSWER_CATEGORY_CONTEXT_KEY
     )
     _initialise_type_answer_model_context()
-    sent_status = st.session_state.pop(
-        _TYPE_ANSWER_SENT_STATUS_KEY,
-        None,
-    )
-    if sent_status:
-        st.success(sent_status)
-    log_error = st.session_state.get(_TYPE_ANSWER_LOG_ERROR_KEY)
-    if log_error:
-        st.warning(log_error)
-    type_status = st.session_state.get(_TYPE_ANSWER_STATUS_KEY)
-    if type_status is not None:
-        status_type, message = type_status
-        if status_type == "error":
-            st.error(message)
-        elif status_type == "warning":
-            st.warning(message)
-        else:
-            st.success(message)
 
-    with st.expander("Type of Answers Generator GPT", expanded=False):
+    with st.expander(
+        "Type of Answers Generator GPT",
+        expanded=bool(
+            st.session_state.get(_TYPE_ANSWER_EXPANDED_KEY, False)
+        ),
+    ):
+        log_error = st.session_state.get(_TYPE_ANSWER_LOG_ERROR_KEY)
+        if log_error:
+            st.warning(log_error)
+        type_status = st.session_state.get(_TYPE_ANSWER_STATUS_KEY)
+        if type_status is not None:
+            status_type, message = type_status
+            if status_type == "error":
+                st.error(message)
+            elif status_type == "warning":
+                st.warning(message)
+            else:
+                st.success(message)
         if category_context is None:
             st.caption(
                 "Generate and send a category above to fill the prompt for "
@@ -1681,6 +1850,7 @@ def _render_type_answer_generator() -> None:
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
             verbosity=verbosity,
+            prompt_cache_mode=ai.prompt_cache_mode,
             instructions=instructions,
             context_message=context_message,
             thinking_enabled=ai.thinking_enabled,
@@ -1704,56 +1874,56 @@ def _render_type_answer_generator() -> None:
             on_clear_conversation=_clear_drawn_answer_types,
         )
 
-    default_context = st.session_state.get(
-        _TYPE_ANSWER_DEFAULT_CONTEXT_KEY,
-        "",
-    )
-    st.button(
-        "Generate types of answers by GPT",
-        key="vabanque_engine_v2_generate_types",
-        type="primary",
-        on_click=_request_type_answer_generation,
-        disabled=category_context is None or not default_context.strip(),
-        help=(
-            "Send the category prompt to the V2 Type of Answers GPT and "
-            "generate answer-type groups."
-        ),
-    )
-    generation_in_progress = st.session_state.get(
-        _TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY,
-        False,
-    )
-    if generation_in_progress:
-        st.info("Generating answer types...")
-    generated_response = st.session_state.get(
-        _TYPE_ANSWER_GENERATED_RESPONSE_KEY
-    )
-    if (
-        isinstance(generated_response, str)
-        and generated_response.strip()
-        and not generation_in_progress
-    ):
-        st.markdown("**Generated answer-types response**")
-        st.code(generated_response, language="json")
-        st.info(
-            "Draw five types and send them to the question agents."
+        default_context = st.session_state.get(
+            _TYPE_ANSWER_DEFAULT_CONTEXT_KEY,
+            "",
         )
-
-    _render_type_answer_token_summaries()
-
-    if (
-        isinstance(generated_response, str)
-        and generated_response.strip()
-        and not generation_in_progress
-    ):
         st.button(
-            "Draw types and send",
-            key="vabanque_engine_v2_draw_and_send_types",
+            "Generate types of answers by GPT",
+            key="vabanque_engine_v2_generate_types",
             type="primary",
-            on_click=_draw_and_send_types,
+            on_click=_request_type_answer_generation,
+            disabled=category_context is None or not default_context.strip(),
+            help=(
+                "Send the category prompt to the V2 Type of Answers GPT and "
+                "generate answer-type groups."
+            ),
         )
+        generation_in_progress = st.session_state.get(
+            _TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY,
+            False,
+        )
+        if generation_in_progress:
+            st.info("Generating answer types...")
+        generated_response = st.session_state.get(
+            _TYPE_ANSWER_GENERATED_RESPONSE_KEY
+        )
+        if (
+            isinstance(generated_response, str)
+            and generated_response.strip()
+            and not generation_in_progress
+        ):
+            st.markdown("**Generated answer-types response**")
+            st.code(generated_response, language="json")
+            st.info(
+                "Draw five types and send them to the question agents."
+            )
 
-    _render_drawn_answer_types()
+        _render_type_answer_token_summaries()
+
+        if (
+            isinstance(generated_response, str)
+            and generated_response.strip()
+            and not generation_in_progress
+        ):
+            st.button(
+                "Draw types and send",
+                key="vabanque_engine_v2_draw_and_send_types",
+                type="primary",
+                on_click=_draw_and_send_types,
+            )
+
+        _render_drawn_answer_types()
     _render_type_answer_context_versions()
 
 
@@ -1974,6 +2144,7 @@ def _request_type_answer_generation() -> None:
     _clear_drawn_answer_types()
     _clear_question_flow_results()
     _clear_automatic_population_results()
+    st.session_state[_TYPE_ANSWER_EXPANDED_KEY] = True
     st.session_state[_TYPE_ANSWER_LEGACY_RESPONSE_KEY] = False
     st.session_state[_TYPE_ANSWER_GENERATION_ATTEMPTS_KEY] = 0
     st.session_state[_TYPE_ANSWER_GENERATION_IN_PROGRESS_KEY] = True
@@ -2069,7 +2240,7 @@ def _draw_and_send_types() -> None:
     st.session_state[_TYPE_ANSWER_GROUPS_KEY] = entry.groups
     st.session_state[_TYPE_ANSWER_DRAWS_KEY] = draws
     try:
-        send_types_to_question_generator(
+        queue_types_for_question_generator(
             category_context,
             main_category_id,
             entry.groups,
@@ -2080,15 +2251,16 @@ def _draw_and_send_types() -> None:
     except (OSError, ValueError, sqlite3.Error) as error:
         st.session_state[_TYPE_ANSWER_STATUS_KEY] = (
             "error",
-            f"Types were drawn and saved, but could not be sent to the "
-            f"question agents: {error}",
+            f"Types were drawn and saved, but could not be prepared for "
+            f"comparison: {error}",
         )
         return
 
     st.session_state.pop(_TYPE_ANSWER_ERROR_KEY, None)
     st.session_state[_TYPE_ANSWER_STATUS_KEY] = (
         "success",
-        "Types were drawn, saved, and sent to the Question Generator.",
+        "Types were drawn and saved. Compare the category before sending "
+        "them to the question agents.",
     )
 
 
@@ -2106,7 +2278,7 @@ def _clear_drawn_answer_types() -> None:
         _TYPE_ANSWER_LOG_ERROR_KEY,
     ):
         st.session_state.pop(key, None)
-    clear_generator_state()
+    clear_generator_state(clear_similarity=False)
 
 
 def _render_drawn_answer_types() -> None:

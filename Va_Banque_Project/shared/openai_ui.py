@@ -6,6 +6,7 @@ import streamlit as st
 
 from services.ai import (
     GPT_6_LUNA_MODEL,
+    PromptCacheMode,
     TokenCost,
     calculate_token_cost,
     is_anthropic_model,
@@ -21,6 +22,7 @@ from shared.config import (
 
 Effort = Literal["low", "medium", "high"]
 _EFFORT_OPTIONS: tuple[Effort, ...] = ("low", "medium", "high")
+_PROMPT_CACHE_OPTIONS: tuple[PromptCacheMode, ...] = ("explicit", "implicit")
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,7 @@ class AISettings:
     verbosity: Effort
     thinking_enabled: bool
     history_turns: int
+    prompt_cache_mode: PromptCacheMode = "explicit"
 
 
 def _kept(key_prefix: str, name: str) -> str:
@@ -47,8 +50,48 @@ def _effort(value: object) -> Effort:
     return value if value in _EFFORT_OPTIONS else "low"  # type: ignore[return-value]
 
 
-def read_ai_settings(key_prefix: str) -> AISettings:
+def _prompt_cache_mode(value: object) -> PromptCacheMode:
+    return (
+        value
+        if value in _PROMPT_CACHE_OPTIONS
+        else "explicit"
+    )  # type: ignore[return-value]
+
+
+def _prepare_prompt_cache_mode_default(
+    key_prefix: str,
+    default_prompt_cache_mode: PromptCacheMode,
+) -> None:
+    state = st.session_state
+    version_key = f"{key_prefix}_prompt_cache_mode_default"
+    if state.get(version_key) == default_prompt_cache_mode:
+        return
+
+    if (
+        state.get(version_key) is None
+        and default_prompt_cache_mode == "implicit"
+    ):
+        kept_key = _kept(key_prefix, "prompt_cache_mode")
+        widget_key = f"{key_prefix}_prompt_cache_mode"
+        current_mode = state.get(kept_key, state.get(widget_key))
+        if current_mode == "explicit":
+            state[kept_key] = "implicit"
+            if widget_key in state:
+                state[widget_key] = "implicit"
+
+    state[version_key] = default_prompt_cache_mode
+
+
+def read_ai_settings(
+    key_prefix: str,
+    *,
+    default_prompt_cache_mode: PromptCacheMode = "explicit",
+) -> AISettings:
     """Read the selected model's settings, including values kept while hidden."""
+    _prepare_prompt_cache_mode_default(
+        key_prefix,
+        default_prompt_cache_mode,
+    )
     state = st.session_state
     model = state.get(f"{key_prefix}_model", DEFAULT_MODEL)
     if is_anthropic_model(model):
@@ -68,6 +111,7 @@ def read_ai_settings(key_prefix: str) -> AISettings:
             history_turns=int(
                 state.get(_kept(key_prefix, "history_turns"), DEFAULT_HISTORY_TURNS)
             ),
+            prompt_cache_mode=default_prompt_cache_mode,
         )
     return AISettings(
         model=model,
@@ -78,6 +122,12 @@ def read_ai_settings(key_prefix: str) -> AISettings:
         verbosity=_effort(state.get(_kept(key_prefix, "verbosity"), "low")),
         thinking_enabled=False,
         history_turns=DEFAULT_HISTORY_TURNS,
+        prompt_cache_mode=_prompt_cache_mode(
+            state.get(
+                _kept(key_prefix, "prompt_cache_mode"),
+                default_prompt_cache_mode,
+            )
+        ),
     )
 
 
@@ -155,12 +205,17 @@ def render_openai_settings(
     render_chat: Callable[[int], str | None],
     default_max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
     default_anthropic_max_output_tokens: int | None = None,
+    default_prompt_cache_mode: PromptCacheMode = "explicit",
     show_model_context: bool = True,
     instructions_expanded: bool = False,
     context_instructions_stacked: bool = False,
     on_model_context_change: Callable[[], None] | None = None,
     on_update_model_context: Callable[[], None] | None = None,
 ) -> tuple[str, int, str, str, str, str, str | None]:
+    _prepare_prompt_cache_mode_default(
+        key_prefix,
+        default_prompt_cache_mode,
+    )
     left_column, right_column = st.columns((3, 2))
     with right_column:
         st.subheader("AI settings")
@@ -216,6 +271,25 @@ def render_openai_settings(
             max_tokens = _render_max_tokens(
                 key_prefix, "max_tokens", default_max_output_tokens
             )
+            if model == GPT_6_LUNA_MODEL:
+                _render_kept(
+                    key_prefix,
+                    "prompt_cache_mode",
+                    lambda value: st.selectbox(
+                        "Prompt cache options",
+                        _PROMPT_CACHE_OPTIONS,
+                        index=_PROMPT_CACHE_OPTIONS.index(
+                            _prompt_cache_mode(value)
+                        ),
+                        help=(
+                            "Explicit mode requires cache-breakpoint markers "
+                            "in the request. Implicit mode lets the API choose "
+                            "cacheable prefixes."
+                        ),
+                        key=f"{key_prefix}_prompt_cache_mode",
+                    ),
+                    default_prompt_cache_mode,
+                )
             reasoning_effort = _render_effort(
                 key_prefix,
                 "reasoning_effort",

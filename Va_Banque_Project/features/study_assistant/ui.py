@@ -112,6 +112,7 @@ def render() -> None:
                 reasoning_effort=reasoning_effort,
                 verbosity=verbosity,
                 thinking_enabled=ai.thinking_enabled,
+                prompt_cache_mode=ai.prompt_cache_mode,
             )
         except AI_API_ERRORS as error:
             st.error(f"Model request failed: {error}")

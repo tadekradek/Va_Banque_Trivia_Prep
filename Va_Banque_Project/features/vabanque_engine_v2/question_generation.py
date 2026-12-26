@@ -70,6 +70,7 @@ def build_agent_message(
     selected_level: int,
     category_brief: str,
     avoid: Sequence[str],
+    forbidden_answers: Sequence[str] = (),
     perspective: str | None,
     answer_type: str,
     answer_shape: str,
@@ -91,6 +92,11 @@ def build_agent_message(
         raise ValueError("Selected category level must be from 1 to 3.")
     if any(not isinstance(item, str) or not item.strip() for item in avoid):
         raise ValueError("Avoid items must be non-empty strings.")
+    if any(
+        not isinstance(item, str) or not item.strip()
+        for item in forbidden_answers
+    ):
+        raise ValueError("Forbidden answers must be non-empty strings.")
     if previous_questions_mode not in PREVIOUS_QUESTIONS_MODES:
         raise ValueError(
             "Previous-questions mode must be 'answers_only' or 'full'."
@@ -114,6 +120,11 @@ def build_agent_message(
             else "brak danych (typ zapisany przed aktualizacją)"
         ),
     ]
+    if forbidden_answers:
+        lines.append(
+            "Zakazane odpowiedzi: "
+            + "; ".join(answer.strip() for answer in forbidden_answers)
+        )
     if perspective is not None and perspective.strip():
         lines.append(f"Perspektywa: {perspective.strip()}")
     lines.extend(

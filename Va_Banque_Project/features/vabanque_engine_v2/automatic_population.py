@@ -20,13 +20,21 @@ from features.vabanque_engine.question_flow import (
     GeneratedQuestion,
     parse_generated_question,
 )
-from features.vabanque_engine.saved_categories import save_category
+from features.vabanque_engine.saved_categories import (
+    ForbiddenCategoryRecord,
+    load_saved_categories,
+    save_category,
+)
 from features.vabanque_engine_v2.answer_types import (
     DrawnAnswerType,
     GeneratedAnswerTypeGroup,
     GeneratedAnswerTypePool,
     draw_answer_types,
     parse_generated_answer_type_pool,
+)
+from features.vabanque_engine_v2.category_similarity import (
+    find_similar_categories,
+    forbidden_answers_from_matches,
 )
 from features.vabanque_engine_v2.calibration_ladders import (
     CalibrationReference,
@@ -79,6 +87,7 @@ class AutomaticPopulationResult:
     warnings: tuple[str, ...]
     duration_seconds: float
     questions: tuple[GeneratedQuestion, ...] = ()
+    forbidden_categories: tuple[ForbiddenCategoryRecord, ...] = ()
 
 
 def run_automatic_population(
@@ -97,6 +106,7 @@ def run_automatic_population(
     set_step: Callable[[str], None],
     category_context: AnswerTypePromptContext | None = None,
     save_to_category_inventory: bool = True,
+    initial_token_usage: tuple[dict[str, object], ...] = (),
 ) -> AutomaticPopulationResult:
     started_at = perf_counter()
     token_usage: list[dict[str, object]] = []
@@ -167,6 +177,24 @@ def run_automatic_population(
             "The shared V2 Question Generator system context is empty."
         )
 
+    set_step("Comparing the category with the saved category inventory...")
+    similar_categories = find_similar_categories(
+        category_context.category_name,
+    )
+    forbidden_answers = forbidden_answers_from_matches(similar_categories)
+    forbidden_categories = tuple(
+        ForbiddenCategoryRecord(
+            category_path=match.category_path,
+            similarity=match.similarity,
+            answers=match.answers,
+        )
+        for match in similar_categories
+    )
+    set_step(
+        f"Marked {len(forbidden_categories)} similar saved categories and "
+        f"{len(forbidden_answers)} answers as forbidden."
+    )
+
     series_id = uuid4().hex
     questions: list[GeneratedQuestion] = []
     previous_questions: list[dict[str, str]] = []
@@ -182,6 +210,7 @@ def run_automatic_population(
             selected_level=category_context.hierarchy_level,
             category_brief=saved_types.category_brief,
             avoid=saved_types.avoid,
+            forbidden_answers=forbidden_answers,
             perspective=draw.group_name,
             answer_type=draw.type,
             answer_shape=draw.answer_shape,
@@ -236,19 +265,47 @@ def run_automatic_population(
             flow.category_name,
             flow.level_1_hierarchy,
             flow.questions,
+            token_usage=(*initial_token_usage, *token_usage),
+            forbidden_categories=forbidden_categories,
         )
         if save_to_category_inventory
         else None
     )
+    saved_category = None
+    if record_id is not None:
+        saved_records = load_saved_categories(record_ids=(record_id,))
+        if len(saved_records) != 1:
+            raise ValueError(
+                "Generated category was saved but could not be reloaded "
+                "from Saved Category Inventory."
+            )
+        saved_category = saved_records[0]
     return AutomaticPopulationResult(
-        category=flow.category,
-        level_1_hierarchy=flow.level_1_hierarchy,
+        category=(
+            saved_category.category
+            if saved_category is not None
+            else flow.category
+        ),
+        level_1_hierarchy=(
+            saved_category.level_1_hierarchy
+            if saved_category is not None
+            else flow.level_1_hierarchy
+        ),
         record_id=record_id,
         graph_dot=graph_dot,
         token_usage=tuple(token_usage),
         warnings=tuple(warnings),
         duration_seconds=perf_counter() - started_at,
-        questions=flow.questions,
+        questions=(
+            saved_category.questions
+            if saved_category is not None
+            else flow.questions
+        ),
+        forbidden_categories=(
+            saved_category.forbidden_categories
+            if saved_category is not None
+            else forbidden_categories
+        ),
     )
 
 
@@ -387,6 +444,7 @@ def _run_chat_request(
         reasoning_effort=settings.reasoning_effort,
         verbosity=settings.verbosity,
         thinking_enabled=settings.thinking_enabled,
+        prompt_cache_mode=settings.prompt_cache_mode,
     )
     usage: dict[str, object] = {
         "model": settings.model,

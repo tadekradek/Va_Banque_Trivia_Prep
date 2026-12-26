@@ -5,12 +5,16 @@ import math
 import re
 from typing import Literal, cast
 
+from features.vabanque_engine.saved_categories import leaf_category_name
+
 
 PLAYERS = ("Player1", "Player2", "Player3")
 CATEGORIES = tuple(f"Category {number}" for number in range(1, 7))
 QUESTIONS_PER_CATEGORY = 5
 BUZZ_SECONDS = 4.5
 ANSWER_SECONDS = 5.0
+FINAL_ANSWER_SECONDS = 30.0
+FINAL_QUESTION_ID = "final_question"
 SOUND_DURATION_SECONDS = 33 * 1152 / 44100
 PLAYER_INDICES = (0, 1, 2)
 PREMIA_ROW_DEFAULT_WEIGHTS = (0.03, 0.07, 0.30, 0.40, 0.20)
@@ -98,7 +102,13 @@ class ScoreChange:
     question_id: str | None
     team_index: int
     delta: int
-    source: Literal["question", "premia", "manual"] = "manual"
+    source: Literal["question", "premia", "final", "manual"] = "manual"
+
+
+@dataclass(frozen=True)
+class FinalWagerSnapshot:
+    wagers: tuple[int | None, int | None, int | None]
+    saved_player_indices: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -148,11 +158,25 @@ class GameState:
     scoreboard_display_full_screen: bool
     state_version: int = 0
     quiz_categories: tuple[QuizCategory, ...] = ()
+    round_2_categories: tuple[QuizCategory, ...] = ()
+    final_category: QuizCategory | None = None
+    final_question_number: int | None = None
+    final_category_revealed: bool = False
+    final_answer_revealed: bool = False
+    final_wagers: tuple[int | None, int | None, int | None] = (
+        None,
+        None,
+        None,
+    )
+    final_wager_saved_player_indices: tuple[int, ...] = ()
+    final_wager_history: tuple[FinalWagerSnapshot, ...] = ()
+    final_resolved_player_indices: tuple[int, ...] = ()
     used_category_record_ids: tuple[int, ...] = ()
     score_history: tuple[ScoreChange, ...] = ()
     animation_font_settings: AnimationFontSettings = AnimationFontSettings()
     host_display_settings: HostDisplaySettings = HostDisplaySettings()
     premia_question_id: str | None = None
+    additional_premia_question_ids: tuple[str, ...] = ()
     premia_row_weights: tuple[float, float, float, float, float] = (
         PREMIA_ROW_DEFAULT_WEIGHTS
     )
@@ -181,8 +205,20 @@ class GameState:
     def is_premia_question(self) -> bool:
         return (
             self.selected_question_id is not None
-            and self.selected_question_id == self.premia_question_id
+            and self.selected_question_id in self.premia_question_ids
         )
+
+    @property
+    def premia_question_ids(self) -> tuple[str, ...]:
+        return (
+            (self.premia_question_id,)
+            if self.premia_question_id is not None
+            else ()
+        ) + self.additional_premia_question_ids
+
+    @property
+    def is_final_question(self) -> bool:
+        return self.selected_question_id == FINAL_QUESTION_ID
 
     @property
     def unused_question_ids(self) -> tuple[str, ...]:
@@ -200,7 +236,12 @@ class GameState:
         if self.phase == "buzz_open":
             return self.sound_at - BUZZ_SECONDS
         if self.phase == "answering":
-            return self.sound_at - ANSWER_SECONDS
+            answer_seconds = (
+                FINAL_ANSWER_SECONDS
+                if self.is_final_question
+                else ANSWER_SECONDS
+            )
+            return self.sound_at - answer_seconds
         return None
 
 
@@ -251,6 +292,13 @@ def initial_game_state(
         scoreboard_display_full_screen=False,
         state_version=state_version,
         quiz_categories=(),
+        round_2_categories=(),
+        final_category=None,
+        final_question_number=None,
+        final_category_revealed=False,
+        final_answer_revealed=False,
+        final_wagers=(None, None, None),
+        final_resolved_player_indices=(),
         used_category_record_ids=(),
         animation_font_settings=(
             animation_font_settings or AnimationFontSettings()
@@ -278,12 +326,16 @@ def questions_for_round(round_number: int) -> tuple[Question, ...]:
             question_number=question_number,
             category=f"Category {category_number}",
             label=f"Question {question_number}",
-            points=question_number * 100,
+            points=question_number * 100 * (2 if round_number == 2 else 1),
             question_text=(
-                f"Question Category {category_number} {question_number * 100}"
+                "Question Category "
+                f"{category_number} "
+                f"{question_number * 100 * (2 if round_number == 2 else 1)}"
             ),
             answer_text=(
-                f"Answer Category {category_number} {question_number * 100}"
+                "Answer Category "
+                f"{category_number} "
+                f"{question_number * 100 * (2 if round_number == 2 else 1)}"
             ),
         )
         for category_number in range(1, len(CATEGORIES) + 1)
@@ -316,9 +368,32 @@ def questions_for_game_state(
     game_state: GameState,
     round_number: int | None = None,
 ) -> tuple[Question, ...]:
-    questions = questions_for_round(
+    target_round = (
         game_state.current_round if round_number is None else round_number
     )
+    if target_round == 3:
+        if (
+            game_state.final_category is None
+            or game_state.final_question_number is None
+        ):
+            return ()
+        question = game_state.final_category.questions[
+            game_state.final_question_number - 1
+        ]
+        return (
+            Question(
+                question_id=FINAL_QUESTION_ID,
+                round_number=3,
+                category_number=1,
+                question_number=game_state.final_question_number,
+                category=game_state.final_category.category,
+                label="Final Question",
+                points=0,
+                question_text=question.clue,
+                answer_text=question.answer,
+            ),
+        )
+    questions = questions_for_round(target_round)
     if not game_state.quiz_categories:
         return questions
     if len(game_state.quiz_categories) != len(CATEGORIES):
@@ -346,6 +421,13 @@ def question_for_game_state(
     game_state: GameState,
     question_id: str,
 ) -> Question:
+    if question_id == FINAL_QUESTION_ID:
+        if game_state.current_round != 3:
+            raise ValueError("The Final question is not active.")
+        questions = questions_for_game_state(game_state, 3)
+        if not questions:
+            raise ValueError("The Final question is not configured.")
+        return questions[0]
     base_question = question_for_id(question_id)
     return questions_for_game_state(
         game_state,
@@ -377,19 +459,35 @@ def game_state_to_dict(game_state: GameState) -> dict[str, object]:
     result["scores"] = list(game_state.scores)
     result["player_names"] = list(game_state.player_names)
     result["quiz_categories"] = [
-        {
-            "source_record_id": category.source_record_id,
-            "category": category.category,
-            "level_1_hierarchy": category.level_1_hierarchy,
-            "questions": [
-                asdict(question) for question in category.questions
-            ],
-        }
+        _quiz_category_to_dict(category)
         for category in game_state.quiz_categories
     ]
+    result["round_2_categories"] = [
+        _quiz_category_to_dict(category)
+        for category in game_state.round_2_categories
+    ]
+    result["final_category"] = (
+        _quiz_category_to_dict(game_state.final_category)
+        if game_state.final_category is not None
+        else None
+    )
+    result["final_wagers"] = list(game_state.final_wagers)
+    result["final_wager_saved_player_indices"] = list(
+        game_state.final_wager_saved_player_indices
+    )
+    result["final_wager_history"] = [
+        asdict(snapshot) for snapshot in game_state.final_wager_history
+    ]
+    result["final_resolved_player_indices"] = list(
+        game_state.final_resolved_player_indices
+    )
     result["used_category_record_ids"] = list(
         game_state.used_category_record_ids
     )
+    result["additional_premia_question_ids"] = list(
+        game_state.additional_premia_question_ids
+    )
+    result["premia_question_ids"] = list(game_state.premia_question_ids)
     if game_state.selected_question_id is None:
         result["selected_question"] = None
     else:
@@ -402,6 +500,32 @@ def game_state_to_dict(game_state: GameState) -> dict[str, object]:
     return result
 
 
+def _quiz_category_to_dict(category: QuizCategory) -> dict[str, object]:
+    return {
+        "source_record_id": category.source_record_id,
+        "category": category.category,
+        "level_1_hierarchy": category.level_1_hierarchy,
+        "questions": [
+            asdict(question) for question in category.questions
+        ],
+    }
+
+
+def parse_quiz_categories(
+    value: object,
+    *,
+    expected_count: int = len(CATEGORIES),
+) -> tuple[QuizCategory, ...]:
+    if not isinstance(value, list) or len(value) != expected_count:
+        category_label = (
+            "category" if expected_count == 1 else "categories"
+        )
+        raise ValueError(
+            f"Select exactly {expected_count} {category_label} for the quiz."
+        )
+    return _parse_quiz_categories(value)
+
+
 def _quiz_categories_from_value(
     value: object,
 ) -> tuple[QuizCategory, ...]:
@@ -409,9 +533,10 @@ def _quiz_categories_from_value(
         raise ValueError("Vabanque categories must be a list.")
     if not value:
         return ()
-    if len(value) != len(CATEGORIES):
-        raise ValueError("A Vabanque game must contain exactly six categories.")
+    return parse_quiz_categories(value)
 
+
+def _parse_quiz_categories(value: list[object]) -> tuple[QuizCategory, ...]:
     categories: list[QuizCategory] = []
     seen_record_ids: set[int] = set()
     for item in value:
@@ -459,7 +584,7 @@ def _quiz_categories_from_value(
         categories.append(
             QuizCategory(
                 source_record_id=record_id,
-                category=category_name,
+                category=leaf_category_name(category_name),
                 level_1_hierarchy=hierarchy,
                 questions=tuple(questions),
             )
@@ -681,7 +806,7 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
             or not isinstance(delta, int)
             or delta == 0
             or not isinstance(source, str)
-            or source not in {"question", "premia", "manual"}
+            or source not in {"question", "premia", "final", "manual"}
         ):
             raise ValueError("Vabanque game state contains invalid score history.")
         score_history_entries.append(
@@ -689,12 +814,165 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
                 question_id=question_id,
                 team_index=team_index,
                 delta=delta,
-                source=cast(Literal["question", "premia", "manual"], source),
+                source=cast(
+                    Literal["question", "premia", "final", "manual"],
+                    source,
+                ),
             )
         )
     quiz_categories = _quiz_categories_from_value(
         value.get("quiz_categories", [])
     )
+    round_2_categories = _quiz_categories_from_value(
+        value.get("round_2_categories", [])
+    )
+    raw_final_category = value.get("final_category")
+    final_category = (
+        parse_quiz_categories(
+            [raw_final_category],
+            expected_count=1,
+        )[0]
+        if raw_final_category is not None
+        else None
+    )
+    raw_final_question_number = value.get("final_question_number")
+    if (
+        raw_final_question_number is not None
+        and (
+            isinstance(raw_final_question_number, bool)
+            or not isinstance(raw_final_question_number, int)
+            or not 1 <= raw_final_question_number <= QUESTIONS_PER_CATEGORY
+        )
+    ):
+        raise ValueError("The Final question number must be from 1 to 5.")
+    if (final_category is None) != (raw_final_question_number is None):
+        raise ValueError(
+            "The Final category and selected question must be configured together."
+        )
+    raw_final_category_revealed = value.get(
+        "final_category_revealed",
+        False,
+    )
+    raw_final_answer_revealed = value.get("final_answer_revealed", False)
+    if (
+        not isinstance(raw_final_category_revealed, bool)
+        or not isinstance(raw_final_answer_revealed, bool)
+    ):
+        raise ValueError("Final reveal states must be booleans.")
+    raw_final_wagers = value.get(
+        "final_wagers",
+        [None, None, None],
+    )
+    if (
+        not isinstance(raw_final_wagers, (list, tuple))
+        or len(raw_final_wagers) != len(PLAYERS)
+        or any(
+            wager is not None
+            and (
+                isinstance(wager, bool)
+                or not isinstance(wager, int)
+                or wager < 0
+            )
+            for wager in raw_final_wagers
+        )
+    ):
+        raise ValueError("Final wagers must be three non-negative values.")
+    raw_saved_final_wager_players = value.get(
+        "final_wager_saved_player_indices",
+        [
+            index
+            for index, wager in enumerate(raw_final_wagers)
+            if wager is not None
+        ],
+    )
+    if not isinstance(raw_saved_final_wager_players, (list, tuple)):
+        raise ValueError("Saved Final wager player indices must be a list.")
+    final_wager_saved_player_indices = tuple(
+        int(index)
+        for index in raw_saved_final_wager_players
+        if isinstance(index, int)
+        and not isinstance(index, bool)
+        and index in PLAYER_INDICES
+    )
+    if (
+        len(final_wager_saved_player_indices)
+        != len(raw_saved_final_wager_players)
+        or len(set(final_wager_saved_player_indices))
+        != len(final_wager_saved_player_indices)
+        or any(
+            raw_final_wagers[index] is None
+            for index in final_wager_saved_player_indices
+        )
+    ):
+        raise ValueError("Saved Final wager player indices are invalid.")
+    raw_final_wager_history = value.get("final_wager_history", [])
+    if not isinstance(raw_final_wager_history, list):
+        raise ValueError("Final wager history must be a list.")
+    final_wager_history: list[FinalWagerSnapshot] = []
+    for snapshot in raw_final_wager_history:
+        if not isinstance(snapshot, dict):
+            raise ValueError("Final wager history contains an invalid snapshot.")
+        raw_snapshot_wagers = snapshot.get("wagers")
+        raw_snapshot_saved_players = snapshot.get("saved_player_indices")
+        if (
+            not isinstance(raw_snapshot_wagers, (list, tuple))
+            or len(raw_snapshot_wagers) != len(PLAYERS)
+            or any(
+                wager is not None
+                and (
+                    isinstance(wager, bool)
+                    or not isinstance(wager, int)
+                    or wager < 0
+                )
+                for wager in raw_snapshot_wagers
+            )
+            or not isinstance(raw_snapshot_saved_players, (list, tuple))
+        ):
+            raise ValueError("Final wager history contains an invalid snapshot.")
+        snapshot_saved_players = tuple(
+            int(index)
+            for index in raw_snapshot_saved_players
+            if isinstance(index, int)
+            and not isinstance(index, bool)
+            and index in PLAYER_INDICES
+        )
+        if (
+            len(snapshot_saved_players) != len(raw_snapshot_saved_players)
+            or len(set(snapshot_saved_players)) != len(snapshot_saved_players)
+            or any(
+                raw_snapshot_wagers[index] is None
+                for index in snapshot_saved_players
+            )
+        ):
+            raise ValueError("Final wager history contains invalid saved players.")
+        final_wager_history.append(
+            FinalWagerSnapshot(
+                wagers=cast(
+                    tuple[int | None, int | None, int | None],
+                    tuple(raw_snapshot_wagers),
+                ),
+                saved_player_indices=snapshot_saved_players,
+            )
+        )
+    raw_final_resolved = value.get(
+        "final_resolved_player_indices",
+        [],
+    )
+    if not isinstance(raw_final_resolved, list):
+        raise ValueError("Final resolved player indices must be a list.")
+    final_resolved_player_indices = tuple(
+        int(index)
+        for index in raw_final_resolved
+        if isinstance(index, int)
+        and not isinstance(index, bool)
+        and index in PLAYER_INDICES
+    )
+    if (
+        len(final_resolved_player_indices) != len(raw_final_resolved)
+        or len(set(final_resolved_player_indices))
+        != len(final_resolved_player_indices)
+    ):
+        raise ValueError("Final resolved player indices are invalid.")
     raw_used_category_ids = value.get(
         "used_category_record_ids",
         [category.source_record_id for category in quiz_categories],
@@ -751,6 +1029,30 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
         or not raw_premia_question_id.strip()
     ):
         raise ValueError("Premia question ID must be a non-empty string.")
+    raw_additional_premia_question_ids = value.get(
+        "additional_premia_question_ids",
+        [],
+    )
+    if (
+        not isinstance(raw_additional_premia_question_ids, (list, tuple))
+        or any(
+            not isinstance(question_id, str) or not question_id.strip()
+            for question_id in raw_additional_premia_question_ids
+        )
+    ):
+        raise ValueError(
+            "Additional Premia question IDs must be non-empty strings."
+        )
+    additional_premia_question_ids = cast(
+        tuple[str, ...],
+        tuple(raw_additional_premia_question_ids),
+    )
+    if (
+        len(set(additional_premia_question_ids))
+        != len(additional_premia_question_ids)
+        or raw_premia_question_id in additional_premia_question_ids
+    ):
+        raise ValueError("Premia question IDs must be unique.")
     raw_premia_player_index = value.get("premia_player_index")
     if (
         raw_premia_player_index is not None
@@ -890,11 +1192,24 @@ def game_state_from_dict(value: dict[str, object]) -> GameState:
         ),
         state_version=int(value.get("state_version", 0)),
         quiz_categories=quiz_categories,
+        round_2_categories=round_2_categories,
+        final_category=final_category,
+        final_question_number=raw_final_question_number,
+        final_category_revealed=raw_final_category_revealed,
+        final_answer_revealed=raw_final_answer_revealed,
+        final_wagers=cast(
+            tuple[int | None, int | None, int | None],
+            tuple(raw_final_wagers),
+        ),
+        final_wager_saved_player_indices=final_wager_saved_player_indices,
+        final_wager_history=tuple(final_wager_history),
+        final_resolved_player_indices=final_resolved_player_indices,
         used_category_record_ids=used_category_record_ids,
         score_history=tuple(score_history_entries),
         animation_font_settings=animation_font_settings,
         host_display_settings=host_display_settings,
         premia_question_id=raw_premia_question_id,
+        additional_premia_question_ids=additional_premia_question_ids,
         premia_row_weights=cast(
             tuple[float, float, float, float, float],
             premia_row_weights,

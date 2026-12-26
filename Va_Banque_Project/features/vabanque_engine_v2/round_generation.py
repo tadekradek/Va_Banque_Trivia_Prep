@@ -6,7 +6,11 @@ from pathlib import Path
 from collections.abc import Callable
 
 from features.free_chat.ui import OpenAIChatSettings
-from features.vabanque_engine.generation import generate_categories, initial_weights
+from features.vabanque_engine.generation import (
+    GeneratedCategory,
+    generate_categories,
+    initial_weights,
+)
 from features.vabanque_engine_v2.automatic_population import (
     AutomaticPopulationResult,
     generate_custom_category_context,
@@ -22,6 +26,9 @@ class RoundPopulationResult:
     categories: tuple[AutomaticPopulationResult, ...]
     failures: tuple[tuple[str, str], ...]
     warnings: tuple[str, ...] = ()
+    category_slots: tuple[int, ...] = ()
+    failed_level1_ids: tuple[str, ...] = ()
+    failed_slots: tuple[int, ...] = ()
 
 
 def run_random_round(
@@ -37,35 +44,105 @@ def run_random_round(
     type_api_key: str,
     question_api_key: str,
     set_step: Callable[[str], None],
+    selected_level1_ids: tuple[str, ...] | None = None,
+    excluded_level1_ids: tuple[str, ...] = (),
+    category_count: int = ROUND_CATEGORY_COUNT,
+    slot_indices: tuple[int, ...] | None = None,
 ) -> RoundPopulationResult:
     _validate_slot_probabilities(
         level2_probabilities,
         level3_probabilities,
     )
-    level1_domains = tuple(
-        domain for domain in domains if domain.hierarchy_level == 1
-    )
-    if len(level1_domains) < ROUND_CATEGORY_COUNT:
+    if (
+        isinstance(category_count, bool)
+        or not isinstance(category_count, int)
+        or not 1 <= category_count <= ROUND_CATEGORY_COUNT
+    ):
         raise ValueError(
-            "At least six Level 1 categories are required to generate a "
-            "round with distinct roots."
+            f"Category count must be between 1 and {ROUND_CATEGORY_COUNT}."
         )
-
-    level1_ids = tuple(domain.domain_id for domain in level1_domains)
-    roots = generate_categories(
-        domains=domains,
-        weights=initial_weights(level1_ids),
-        level2_probabilities={domain_id: 0.0 for domain_id in level1_ids},
-        level3_probabilities={domain_id: 0.0 for domain_id in level1_ids},
-        count=len(level1_domains),
+    excluded_ids = set(excluded_level1_ids)
+    level1_domains = tuple(
+        domain
+        for domain in domains
+        if domain.hierarchy_level == 1
+        and domain.domain_id not in excluded_ids
     )
+    if selected_level1_ids is not None:
+        if (
+            len(selected_level1_ids) != category_count
+            or len(set(selected_level1_ids)) != category_count
+        ):
+            raise ValueError(
+                f"Exactly {category_count} distinct Level 1 categories "
+                "must be selected."
+            )
+        domains_by_id = {
+            domain.domain_id: domain for domain in level1_domains
+        }
+        if any(domain_id not in domains_by_id for domain_id in selected_level1_ids):
+            raise ValueError(
+                "A selected Level 1 category is unavailable or already used."
+            )
+        roots = tuple(
+            GeneratedCategory(domains_by_id[domain_id])
+            for domain_id in selected_level1_ids
+        )
+    elif len(level1_domains) < category_count:
+        raise ValueError(
+            f"At least {category_count} Level 1 categories are required to "
+            "generate categories with distinct roots."
+        )
+    else:
+        level1_ids = tuple(domain.domain_id for domain in level1_domains)
+        roots = generate_categories(
+            domains=domains,
+            weights=initial_weights(level1_ids),
+            level2_probabilities={
+                domain_id: 0.0 for domain_id in level1_ids
+            },
+            level3_probabilities={
+                domain_id: 0.0 for domain_id in level1_ids
+            },
+            count=len(level1_domains),
+        )
+    expected_slot_count = (
+        len(roots)
+        if selected_level1_ids is not None
+        else category_count
+    )
+    if slot_indices is not None and (
+        len(slot_indices) != expected_slot_count
+        or len(set(slot_indices)) != len(slot_indices)
+        or any(
+            isinstance(slot, bool)
+            or not isinstance(slot, int)
+            or not 0 <= slot < ROUND_CATEGORY_COUNT
+            for slot in slot_indices
+        )
+    ):
+        raise ValueError("Category slot indices are invalid.")
 
     results: list[AutomaticPopulationResult] = []
+    category_slots: list[int] = []
     attempt_failures: list[tuple[str, str]] = []
-    for root in roots:
-        if len(results) == ROUND_CATEGORY_COUNT:
+    failed_level1_ids: list[str] = []
+    failed_slots: list[int] = []
+    for root_index, root in enumerate(roots):
+        if len(results) == category_count:
             break
-        slot_index = len(results)
+        if selected_level1_ids is not None:
+            slot_index = (
+                slot_indices[root_index]
+                if slot_indices is not None
+                else root_index
+            )
+        else:
+            slot_index = (
+                slot_indices[len(results)]
+                if slot_indices is not None
+                else len(results)
+            )
         hierarchy = root.level1.domain_name
         current_step = ["Generating category"]
 
@@ -81,7 +158,11 @@ def run_random_round(
                 domains=domains,
                 level1_weights={
                     domain_id: float(domain_id == root.level1.domain_id)
-                    for domain_id in level1_ids
+                    for domain_id in (
+                        domain.domain_id
+                        for domain in domains
+                        if domain.hierarchy_level == 1
+                    )
                 },
                 level2_probability=level2_probabilities[slot_index],
                 level3_probability=level3_probabilities[slot_index],
@@ -101,10 +182,13 @@ def run_random_round(
             attempt_failures.append(
                 (hierarchy, f"{current_step[0]} failed: {error}")
             )
+            failed_level1_ids.append(root.level1.domain_id)
+            failed_slots.append(slot_index)
         else:
             results.append(result)
+            category_slots.append(slot_index)
 
-    if len(results) == ROUND_CATEGORY_COUNT:
+    if len(results) == category_count:
         return RoundPopulationResult(
             categories=tuple(results),
             failures=(),
@@ -113,6 +197,7 @@ def run_random_round(
                 "was generated instead."
                 for hierarchy, message in attempt_failures
             ),
+            category_slots=tuple(category_slots),
         )
 
     return RoundPopulationResult(
@@ -121,11 +206,97 @@ def run_random_round(
             *attempt_failures,
             (
                 "Round",
-                f"Only {len(results)} of {ROUND_CATEGORY_COUNT} categories "
-                f"were generated after trying all {len(level1_domains)} "
+                f"Only {len(results)} of {category_count} requested "
+                "categories "
+                f"were generated after trying all {len(roots)} "
                 "distinct Level 1 categories.",
             ),
         ),
+        category_slots=tuple(category_slots),
+        failed_level1_ids=tuple(failed_level1_ids),
+        failed_slots=tuple(failed_slots),
+    )
+
+
+def run_random_category(
+    *,
+    domains: tuple[Domain, ...],
+    level2_probability: float,
+    level3_probability: float,
+    type_settings: OpenAIChatSettings,
+    question_settings: OpenAIChatSettings,
+    previous_questions_mode: str,
+    type_prompt_history_path: Path,
+    question_prompt_history_directory: Path,
+    type_api_key: str,
+    question_api_key: str,
+    set_step: Callable[[str], None],
+    selected_level1_id: str | None = None,
+    excluded_level1_ids: tuple[str, ...] = (),
+) -> AutomaticPopulationResult:
+    _validate_slot_probabilities(
+        (level2_probability,) * ROUND_CATEGORY_COUNT,
+        (level3_probability,) * ROUND_CATEGORY_COUNT,
+    )
+    excluded_ids = set(excluded_level1_ids)
+    level1_domains = tuple(
+        domain
+        for domain in domains
+        if domain.hierarchy_level == 1
+        and domain.domain_id not in excluded_ids
+    )
+    if not level1_domains:
+        raise ValueError("No eligible Level 1 category is available.")
+    if selected_level1_id is None:
+        root = generate_categories(
+            domains=domains,
+            weights=initial_weights(
+                tuple(domain.domain_id for domain in level1_domains)
+            ),
+            level2_probabilities={
+                domain.domain_id: 0.0 for domain in level1_domains
+            },
+            level3_probabilities={
+                domain.domain_id: 0.0 for domain in level1_domains
+            },
+            count=len(level1_domains),
+        )[0].level1
+    else:
+        root = next(
+            (
+                domain
+                for domain in level1_domains
+                if domain.domain_id == selected_level1_id
+            ),
+            None,
+        )
+        if root is None:
+            raise ValueError(
+                "The selected Level 1 category is unavailable or already used."
+            )
+
+    level1_ids = tuple(
+        domain.domain_id
+        for domain in domains
+        if domain.hierarchy_level == 1
+    )
+    return run_automatic_population(
+        domains=domains,
+        level1_weights={
+            domain_id: float(domain_id == root.domain_id)
+            for domain_id in level1_ids
+        },
+        level2_probability=level2_probability,
+        level3_probability=level3_probability,
+        type_settings=type_settings,
+        question_settings=question_settings,
+        previous_questions_mode=previous_questions_mode,
+        type_prompt_history_path=type_prompt_history_path,
+        question_prompt_history_directory=question_prompt_history_directory,
+        type_api_key=type_api_key,
+        question_api_key=question_api_key,
+        set_step=set_step,
+        save_to_category_inventory=True,
     )
 
 
@@ -143,12 +314,31 @@ def run_suggested_round(
     type_api_key: str,
     question_api_key: str,
     set_step: Callable[[str], None],
+    topic_slot_indices: tuple[int, ...] | None = None,
 ) -> RoundPopulationResult:
     _validate_topics(topics)
+    if topic_slot_indices is None:
+        topic_slot_indices = tuple(range(len(topics)))
+    if (
+        len(topic_slot_indices) != len(topics)
+        or len(set(topic_slot_indices)) != len(topic_slot_indices)
+        or any(
+            isinstance(slot, bool)
+            or not isinstance(slot, int)
+            or not 0 <= slot < ROUND_CATEGORY_COUNT
+            for slot in topic_slot_indices
+        )
+    ):
+        raise ValueError("Category slot indices are invalid.")
     results: list[AutomaticPopulationResult] = []
     failures: list[tuple[str, str]] = []
+    category_slots: list[int] = []
+    failed_slots: list[int] = []
 
-    for index, topic in enumerate(topics, start=1):
+    for index, (topic, slot_index) in enumerate(
+        zip(topics, topic_slot_indices),
+        start=1,
+    ):
         current_step = ["Generating custom category details"]
 
         def set_category_step(step: str) -> None:
@@ -196,9 +386,11 @@ def run_suggested_round(
                 set_step=set_category_step,
                 category_context=category_context,
                 save_to_category_inventory=True,
+                initial_token_usage=tuple(custom_token_usage),
             )
         except (*AI_API_ERRORS, OSError, sqlite3.Error, ValueError) as error:
             failures.append((topic, f"{current_step[0]} failed: {error}"))
+            failed_slots.append(slot_index)
         else:
             results.append(
                 replace(
@@ -213,8 +405,14 @@ def run_suggested_round(
                     ),
                 )
             )
+            category_slots.append(slot_index)
 
-    return RoundPopulationResult(tuple(results), tuple(failures))
+    return RoundPopulationResult(
+        categories=tuple(results),
+        failures=tuple(failures),
+        category_slots=tuple(category_slots),
+        failed_slots=tuple(failed_slots),
+    )
 
 
 def _validate_slot_probabilities(

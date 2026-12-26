@@ -25,11 +25,14 @@ from features.vabanque_game.repository import SQLiteGameRepository
 from features.vabanque_game.state import (
     ANSWER_SECONDS,
     BUZZ_SECONDS,
+    FINAL_ANSWER_SECONDS,
+    FINAL_QUESTION_ID,
     PREMIA_ROW_DEFAULT_WEIGHTS,
     SOUND_DURATION_SECONDS,
     game_state_from_dict,
     game_state_to_dict,
     initial_game_state,
+    questions_for_game_state,
 )
 
 
@@ -44,13 +47,26 @@ def _start_game_payload(
     clue_prefix: str = "Clue",
     answer_prefix: str = "Answer",
 ) -> dict[str, object]:
-    return {
-        "team_names": list(team_names),
-        "premia_row_weights": [0.0, 1.0, 0.0, 0.0, 0.0],
-        "quiz_categories": [
+    category_id = (
+        lambda offset, position: (
+            first_record_id + offset + position
+            if first_record_id > 0
+            else (
+                first_record_id + position
+                if offset == 0
+                else first_record_id - offset + position
+            )
+        )
+    )
+
+    def category_payload(offset: int, prefix: str) -> list[dict[str, object]]:
+        return [
             {
-                "source_record_id": first_record_id + category_number - 1,
-                "category": f"{category_prefix} {category_number}",
+                "source_record_id": category_id(
+                    offset,
+                    category_number - 1,
+                ),
+                "category": f"{prefix} {category_number}",
                 "level_1_hierarchy": f"Test hierarchy {category_number}",
                 "questions": [
                     {
@@ -67,7 +83,31 @@ def _start_game_payload(
                 ],
             }
             for category_number in range(1, 7)
+        ]
+
+    return {
+        "team_names": list(team_names),
+        "premia_row_weights": [0.0, 1.0, 0.0, 0.0, 0.0],
+        "quiz_categories": category_payload(0, category_prefix),
+        "round_2_categories": category_payload(
+            6,
+            f"{category_prefix} Round 2",
+        ),
+        "final_category": [
+            {
+                "source_record_id": category_id(12, 0),
+                "category": f"{category_prefix} Final",
+                "level_1_hierarchy": "Final hierarchy",
+                "questions": [
+                    {
+                        "clue": f"{clue_prefix} Final question {question_number}",
+                        "answer": f"{answer_prefix} Final question {question_number}",
+                    }
+                    for question_number in range(1, 6)
+                ],
+            }
         ],
+        "final_question_number": 1,
     }
 
 
@@ -119,6 +159,15 @@ def _saved_round_records(
         )
         for index, record_id in enumerate(record_ids)
     )
+
+
+def _open_setup_expanders(monkeypatch):
+    original_expander = ui.st.expander
+
+    def always_expanded(label, expanded=False, **kwargs):
+        return original_expander(label, expanded=True, **kwargs)
+
+    monkeypatch.setattr(ui.st, "expander", always_expanded)
 
 
 def _host_headers() -> dict[str, str]:
@@ -1057,6 +1106,114 @@ def test_full_round_categories_use_distinct_nonzero_ids_across_rounds():
         -8,
         -7,
     )
+def test_three_stage_round_flow_doubles_round_two_and_resolves_final():
+    payload = _start_game_payload()
+    payload["quiz_categories"][0]["category"] = (
+        "General > Specific > Deepest category"
+    )
+    started, event_type = transition_game_state(
+        initial_game_state(),
+        "START_GAME",
+        payload,
+    )
+    assert event_type == "GAME_STARTED"
+    assert started.quiz_categories[0].category == "Deepest category"
+
+    scored_teams = (
+        replace(started.teams[0], score=800),
+        started.teams[1],
+        replace(started.teams[2], score=-100),
+    )
+    round_one_complete = replace(
+        started,
+        teams=scored_teams,
+        used_question_ids=tuple(
+            question.question_id
+            for question in questions_for_game_state(started, 1)
+        ),
+    )
+    round_two, event_type = transition_game_state(
+        round_one_complete,
+        "GO_TO_ROUND_2",
+        {},
+    )
+    assert event_type == "ROUND_2_STARTED"
+    assert round_two.current_round == 2
+    assert questions_for_game_state(round_two, 2)[0].points == 200
+    assert questions_for_game_state(round_two, 2)[-1].points == 1000
+
+    round_two_complete = replace(
+        round_two,
+        used_question_ids=(
+            *round_two.used_question_ids,
+            *(
+                question.question_id
+                for question in questions_for_game_state(round_two, 2)
+            ),
+        ),
+    )
+    final_state, event_type = transition_game_state(
+        round_two_complete,
+        "GO_TO_FINAL",
+        {},
+    )
+    assert event_type == "FINAL_STARTED"
+    assert final_state.current_round == 3
+    assert final_state.eligible_player_indices == (0,)
+    final_state, _ = transition_game_state(
+        final_state,
+        "PRESENT_FINAL_CATEGORY",
+        {},
+    )
+    final_state, _ = transition_game_state(
+        final_state,
+        "SET_FINAL_WAGER",
+        {"player_index": 0, "all_in": True},
+    )
+    final_state, _ = transition_game_state(
+        final_state,
+        "DISPLAY_FINAL_QUESTION",
+        {},
+        now=100.0,
+    )
+    assert final_state.selected_question_id == FINAL_QUESTION_ID
+    assert final_state.timer_deadline == (
+        100.0 + FINAL_ANSWER_SECONDS + SOUND_DURATION_SECONDS
+    )
+    final_state, event_type = transition_game_state(
+        final_state,
+        "TIMER_EXPIRED",
+        {"sound_event_id": final_state.sound_event_id},
+        now=final_state.timer_deadline,
+    )
+    assert event_type == "FINAL_ANSWER_TIME_EXPIRED"
+    final_state, _ = transition_game_state(
+        final_state,
+        "REVEAL_FINAL_ANSWER",
+        {},
+    )
+    final_state, event_type = transition_game_state(
+        final_state,
+        "RESOLVE_FINAL_WAGER",
+        {"player_index": 0, "result": "award"},
+    )
+    assert event_type == "FINAL_WAGER_RESOLVED"
+    assert final_state.status == "finished"
+    assert final_state.scores == (1600, 0, -100)
+    assert final_state.score_history[-1].source == "final"
+    assert game_state_from_dict(game_state_to_dict(final_state)) == final_state
+
+
+def test_start_game_rejects_round_two_root_reuse_when_enabled():
+    payload = _start_game_payload()
+    payload["round_2_excludes_roots"] = True
+    with pytest.raises(
+        InvalidGameCommand,
+        match="cannot use a Round 1 Level 1 category",
+    ):
+        transition_game_state(initial_game_state(), "START_GAME", payload)
+
+
 def test_buzzer_rules_allow_only_one_player_and_close_correct_answers(tmp_path):
     repository = SQLiteGameRepository(tmp_path / "buzzer-game.sqlite3")
     initial = repository.initialize()
@@ -1332,7 +1489,7 @@ def test_fastapi_initial_sync_commands_and_broadcast(monkeypatch, tmp_path):
                     'id="question-board" class="question-board hidden"'
                     in question_page.text
                 )
-                assert "display.js?v=28" in question_page.text
+                assert "display.js?v=29" in question_page.text
                 assert 'id="answer-text"' not in question_page.text
                 assert 'id="board-intro"' not in question_page.text
                 assert question_page.headers["cache-control"] == "no-store"
@@ -1502,11 +1659,11 @@ def test_animation_display_route_and_websocket_commands(monkeypatch, tmp_path):
         assert 'id="selected-question"' in animation_page.text
         assert 'id="premia-title"' in animation_page.text
         assert 'id="question-text"' in animation_page.text
-        assert 'id="selected-category"' not in animation_page.text
-        assert 'id="selected-label"' not in animation_page.text
+        assert 'id="selected-category"' in animation_page.text
+        assert 'id="selected-label"' in animation_page.text
         assert 'id="answer-text"' not in animation_page.text
-        assert "display.css?v=37" in animation_page.text
-        assert "display.js?v=28" in animation_page.text
+        assert "display.css?v=38" in animation_page.text
+        assert "display.js?v=29" in animation_page.text
         assert 'id="question-feedback"' not in animation_page.text
 
         with client.websocket_connect("/ws/animation") as animation_socket:
@@ -1596,11 +1753,17 @@ def test_game_setup_requires_six_inventory_categories_before_starting(
         "render_controller_event_bridge",
         lambda *_args: None,
     )
+    _open_setup_expanders(monkeypatch)
 
     page_path = Path(__file__).resolve().parents[1] / "pages" / "vabanque_game.py"
     app = AppTest.from_file(page_path).run()
     assert not app.exception
     assert not any(button.label == "Start Quiz" for button in app.button)
+    assert {expander.label for expander in app.expander} == {
+        "Round 1",
+        "Round 2",
+        "Final",
+    }
     premia_slider_keys = {
         slider.key: slider
         for slider in app.slider
@@ -1644,74 +1807,57 @@ def test_game_setup_requires_six_inventory_categories_before_starting(
         "vabanque-premia-row-slider-4": 0.20,
     }
 
-    category_picker = app.multiselect[0]
+    category_picker = next(
+        picker
+        for picker in app.multiselect
+        if picker.key == "vabanque-setup-round-1-category-record-ids"
+    )
     category_picker.set_value([1, 2, 3, 4, 5]).run()
     assert not app.exception
     assert not any(button.label == "Start Quiz" for button in app.button)
 
-    app.multiselect[0].set_value([1, 2, 3, 4, 5, 6, 7]).run()
+    category_picker = next(
+        picker
+        for picker in app.multiselect
+        if picker.key == "vabanque-setup-round-1-category-record-ids"
+    )
+    category_picker.set_value([1, 2, 3, 4, 5, 6, 7]).run()
     assert not app.exception
     assert not any(button.label == "Start Quiz" for button in app.button)
 
-    app.multiselect[0].set_value([1, 2, 3, 4, 5, 6]).run()
+    category_picker = next(
+        picker
+        for picker in app.multiselect
+        if picker.key == "vabanque-setup-round-1-category-record-ids"
+    )
+    category_picker.set_value([1, 2, 3, 4, 5, 6]).run()
     assert not app.exception
-    start_button = next(
+    finalize_button = next(
         button
         for button in app.button
-        if button.key == "vabanque-start-quiz"
+        if button.key == "vabanque-setup-round-1-finalize-existing"
     )
-    start_button.click().run()
+    finalize_button.click().run()
 
     assert not app.exception
-    assert sent_commands[-1][0] == "START_GAME"
-    assert sent_commands[-1][1]["premia_row_weights"] == [
-        0.03,
-        0.07,
-        0.30,
-        0.40,
-        0.20,
-    ]
-    quiz_categories = sent_commands[-1][1]["quiz_categories"]
+    assert sent_commands == []
+    quiz_categories = app.session_state["vabanque-setup-round-1-payload"]
     assert len(quiz_categories) == 6
     assert quiz_categories[0]["questions"][0] == {
         "clue": "Inventory clue 1-1",
         "answer": "Inventory answer 1-1",
     }
-    assert state_box[0].status == "active"
-    assert [
-        button.label
-        for button in app.button
-        if button.key and button.key.startswith("vabanque-category-")
-    ] == [f"Inventory Category {number}" for number in range(1, 7)]
-
-    state_box[0] = replace(
-        state_box[0],
-        used_question_ids=tuple(
-            f"round_1_category_{category}_question_{question}"
-            for category in range(1, 7)
-            for question in range(1, 6)
-        ),
-    )
-    app.run()
-    assert tuple(app.multiselect[0].options) == tuple(
-        f"Inventory Category {number} (Test hierarchy) - inventory #{number}"
-        for number in range(7, 13)
-    )
-    assert not any(
-        button.key == "vabanque-start-next-round" for button in app.button
-    )
-
-    app.multiselect[0].set_value([7, 8, 9, 10, 11, 12]).run()
-    next_round_button = next(
-        button
-        for button in app.button
-        if button.key == "vabanque-start-next-round"
-    )
-    next_round_button.click().run()
-    assert state_box[0].current_round == 2
     assert tuple(
-        category.source_record_id for category in state_box[0].quiz_categories
-    ) == (7, 8, 9, 10, 11, 12)
+        next(
+            picker
+            for picker in app.multiselect
+            if picker.key == "vabanque-setup-round-1-category-record-ids"
+        ).options
+    ) == tuple(
+        f"Inventory Category {number} (Test hierarchy) - inventory #{number}"
+        for number in range(1, 13)
+    )
+    assert not any(button.label == "Start Quiz" for button in app.button)
 
 
 def test_game_can_load_saved_full_rounds_and_reject_used_rounds(monkeypatch):
@@ -1743,6 +1889,7 @@ def test_game_can_load_saved_full_rounds_and_reject_used_rounds(monkeypatch):
         "render_controller_event_bridge",
         lambda *_args: None,
     )
+    _open_setup_expanders(monkeypatch)
 
     page_path = Path(__file__).resolve().parents[1] / "pages" / "vabanque_game.py"
     app = AppTest.from_file(page_path).run()
@@ -1751,12 +1898,12 @@ def test_game_can_load_saved_full_rounds_and_reject_used_rounds(monkeypatch):
     next(
         radio
         for radio in app.radio
-        if radio.key == "vabanque-category-selection-mode"
+        if radio.key == "vabanque-setup-round-1-selection-mode"
     ).set_value("Select whole rounds").run()
     round_picker = next(
         selectbox
         for selectbox in app.selectbox
-        if selectbox.key == "vabanque-selected-round-record-id"
+        if selectbox.key == "vabanque-setup-round-1-saved-round-record-id"
     )
     assert tuple(round_picker.options) == (
         "Full round #42 - 2026-12-24T12:00:00+00:00",
@@ -1766,12 +1913,12 @@ def test_game_can_load_saved_full_rounds_and_reject_used_rounds(monkeypatch):
     next(
         button
         for button in app.button
-        if button.key == "vabanque-start-quiz"
+        if button.key == "vabanque-setup-round-1-finalize-existing"
     ).click().run()
 
     assert not app.exception
-    assert sent_commands[-1][0] == "START_GAME"
-    quiz_categories = sent_commands[-1][1]["quiz_categories"]
+    assert sent_commands == []
+    quiz_categories = app.session_state["vabanque-setup-round-1-payload"]
     assert len(quiz_categories) == 6
     assert quiz_categories[0]["category"] == "Full Round 42 Category 1"
     assert quiz_categories[0]["questions"][0] == {
@@ -1779,45 +1926,24 @@ def test_game_can_load_saved_full_rounds_and_reject_used_rounds(monkeypatch):
         "answer": "Full-round answer 42-1-1",
     }
     assert tuple(
-        category.source_record_id for category in state_box[0].quiz_categories
+        category["source_record_id"] for category in quiz_categories
     ) == tuple(range(-247, -253, -1))
 
-    state_box[0] = replace(
-        state_box[0],
-        used_question_ids=tuple(
-            f"round_1_category_{category}_question_{question}"
-            for category in range(1, 7)
-            for question in range(1, 6)
-        ),
-    )
-    app.run()
-    assert not app.exception
-    assert state_box[0].status == "active"
-    assert not state_box[0].unused_question_ids
     next(
         radio
         for radio in app.radio
-        if radio.key == "vabanque-category-selection-mode"
+        if radio.key == "vabanque-setup-round-2-selection-mode"
     ).set_value("Select whole rounds").run()
     round_picker = next(
         selectbox
         for selectbox in app.selectbox
-        if selectbox.key == "vabanque-selected-round-record-id"
+        if selectbox.key == "vabanque-setup-round-2-saved-round-record-id"
     )
     assert tuple(round_picker.options) == (
         "Full round #41 - 2026-12-24T12:01:00+00:00",
     )
-    next(
-        button
-        for button in app.button
-        if button.key == "vabanque-start-next-round"
-    ).click().run()
-
-    assert not app.exception
-    assert state_box[0].current_round == 2
-    assert tuple(
-        category.category for category in state_box[0].quiz_categories
-    ) == tuple(f"Full Round 41 Category {number}" for number in range(1, 7))
+    assert state_box[0].status == "not_started"
+    assert not any(button.label == "Start Quiz" for button in app.button)
 
 
 def test_controller_board_sends_unique_question_id_and_highlights_tile(

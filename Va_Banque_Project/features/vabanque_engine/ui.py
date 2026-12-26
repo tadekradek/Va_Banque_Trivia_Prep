@@ -80,6 +80,7 @@ from features.vabanque_engine.prompts import (
 )
 from services.ai import (
     AI_API_ERRORS,
+    PromptCacheMode,
     create_response,
     require_api_key,
     response_statistics,
@@ -465,17 +466,22 @@ def render() -> None:
             default_context=DEFAULT_QUESTION_GENERATION_CONTEXT,
             render_chat=lambda _: None,
             default_max_output_tokens=1200,
+            default_prompt_cache_mode="implicit",
             context_instructions_stacked=True,
             on_model_context_change=_remember_model_context,
             on_update_model_context=_update_model_context_version,
         )
         _render_model_context_update_status()
-        ai = read_ai_settings(_COMMON_SETTINGS_KEY_PREFIX)
+        ai = read_ai_settings(
+            _COMMON_SETTINGS_KEY_PREFIX,
+            default_prompt_cache_mode="implicit",
+        )
         question_generation_settings = OpenAIChatSettings(
             model=model,
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
             verbosity=verbosity,
+            prompt_cache_mode=ai.prompt_cache_mode,
             instructions=instructions,
             context_message=context_message,
             thinking_enabled=ai.thinking_enabled,
@@ -556,6 +562,9 @@ def _render_question_flow_controls() -> None:
                     flow.category,
                     flow.level_1_hierarchy,
                     flow.questions,
+                    token_usage=tuple(
+                        _collect_category_token_usage_records()
+                    ),
                 )
             except (OSError, sqlite3.Error, ValueError) as error:
                 st.session_state[_CATEGORY_SAVE_ERROR_KEY] = str(error)
@@ -768,6 +777,7 @@ def _run_automatic_population(
         question_settings = _automatic_chat_settings(
             _COMMON_SETTINGS_KEY_PREFIX,
             DEFAULT_QUESTION_GENERATION_CONTEXT,
+            default_prompt_cache_mode="implicit",
         )
         type_api_key = require_api_key(type_settings.model)
         question_api_key = require_api_key(question_settings.model)
@@ -855,6 +865,7 @@ def _run_automatic_population(
             flow.category,
             flow.level_1_hierarchy,
             flow.questions,
+            token_usage=tuple(usage_records),
         )
         st.session_state[_AUTOMATIC_POPULATION_GRAPH_DOT_KEY] = graph
         st.session_state[_AUTOMATIC_POPULATION_SAVED_KEY] = True
@@ -914,13 +925,19 @@ def _automatic_level1_weights(
 def _automatic_chat_settings(
     settings_prefix: str,
     default_context: str,
+    *,
+    default_prompt_cache_mode: PromptCacheMode = "explicit",
 ) -> OpenAIChatSettings:
-    ai = read_ai_settings(settings_prefix)
+    ai = read_ai_settings(
+        settings_prefix,
+        default_prompt_cache_mode=default_prompt_cache_mode,
+    )
     return OpenAIChatSettings(
         model=ai.model,
         max_output_tokens=ai.max_output_tokens,
         reasoning_effort=ai.reasoning_effort,
         verbosity=ai.verbosity,
+        prompt_cache_mode=ai.prompt_cache_mode,
         instructions=st.session_state.get(
             f"{settings_prefix}_instructions",
             "",
@@ -961,6 +978,7 @@ def _run_automatic_chat_request(
         reasoning_effort=settings.reasoning_effort,
         verbosity=settings.verbosity,
         thinking_enabled=settings.thinking_enabled,
+        prompt_cache_mode=settings.prompt_cache_mode,
     )
     usage = {
         "model": settings.model,
@@ -2021,6 +2039,7 @@ def _render_category_tweaker() -> None:
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
             verbosity=verbosity,
+            prompt_cache_mode=ai.prompt_cache_mode,
             instructions=instructions,
             context_message=context_message,
             thinking_enabled=ai.thinking_enabled,
@@ -2278,6 +2297,7 @@ def _render_type_answer_generator() -> None:
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
             verbosity=verbosity,
+            prompt_cache_mode=ai.prompt_cache_mode,
             instructions=instructions,
             context_message=context_message,
             thinking_enabled=ai.thinking_enabled,
@@ -2414,25 +2434,7 @@ def _render_category_token_summary(
     usage_records: list[dict[str, object]] | None = None,
 ) -> None:
     if usage_records is None:
-        key_prefixes = (
-            _CATEGORY_TWEAKER_PREFIX,
-            _TYPE_ANSWER_GENERATOR_PREFIX,
-            *(
-                _question_key_prefix(question_number)
-                for question_number in range(1, QUESTION_COUNT + 1)
-            ),
-        )
-        usage_records = []
-        for key_prefix in key_prefixes:
-            messages = st.session_state.get(f"{key_prefix}_messages", ())
-            if not isinstance(messages, (list, tuple)):
-                continue
-            for message in messages:
-                if not isinstance(message, dict):
-                    continue
-                usage = message.get("usage")
-                if isinstance(usage, dict):
-                    usage_records.append(usage)
+        usage_records = _collect_category_token_usage_records()
 
     if not usage_records:
         st.caption("Token usage unavailable: no usage data was recorded.")
@@ -2471,6 +2473,29 @@ def _render_category_token_summary(
         f"Usage entries: {len(usage_records)}"
     )
     render_token_cost_summary(usage_records)
+
+
+def _collect_category_token_usage_records() -> list[dict[str, object]]:
+    key_prefixes = (
+        _CATEGORY_TWEAKER_PREFIX,
+        _TYPE_ANSWER_GENERATOR_PREFIX,
+        *(
+            _question_key_prefix(question_number)
+            for question_number in range(1, QUESTION_COUNT + 1)
+        ),
+    )
+    usage_records: list[dict[str, object]] = []
+    for key_prefix in key_prefixes:
+        messages = st.session_state.get(f"{key_prefix}_messages", ())
+        if not isinstance(messages, (list, tuple)):
+            continue
+        for message in messages:
+            if not isinstance(message, dict):
+                continue
+            usage = message.get("usage")
+            if isinstance(usage, dict):
+                usage_records.append(usage)
+    return usage_records
 
 
 def _render_drawn_answer_types() -> None:

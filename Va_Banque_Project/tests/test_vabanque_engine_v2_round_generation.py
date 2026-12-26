@@ -10,6 +10,7 @@ from features.vabanque_engine.data import Domain
 from features.free_chat.ui import OpenAIChatSettings
 from features.vabanque_engine.question_flow import GeneratedQuestion
 from features.vabanque_engine.generation import GeneratedCategory
+from features.vabanque_engine.saved_categories import ForbiddenCategoryRecord
 from features.vabanque_engine_v2 import round_generation
 from features.vabanque_engine_v2.automatic_population import (
     AutomaticPopulationResult,
@@ -48,6 +49,14 @@ def _saved_categories() -> tuple[SavedRoundCategory, ...]:
                     "cache_write_tokens": 0,
                     "output_token_limit": 1500,
                 },
+            ),
+            forbidden_categories=(
+                ForbiddenCategoryRecord(
+                    category_path=f"Earlier root > Earlier category "
+                    f"{category_number}",
+                    similarity=0.812,
+                    answers=(f"Earlier answer {category_number}",),
+                ),
             ),
         )
         for category_number in range(1, 7)
@@ -90,6 +99,13 @@ def test_saved_rounds_round_trip_and_csv_export(tmp_path):
     assert summary.reasoning_tokens == 60
     assert summary.gpt_6_luna_cost_usd is not None
     assert records[0].categories[0].token_usage[0]["cost_usd"] > 0
+    assert records[0].categories[0].forbidden_categories == (
+        ForbiddenCategoryRecord(
+            category_path="Earlier root > Earlier category 1",
+            similarity=0.812,
+            answers=("Earlier answer 1",),
+        ),
+    )
     with csv_path.open(encoding="utf-8-sig", newline="") as csv_file:
         rows = list(csv.reader(csv_file))
     assert len(rows) == 7
@@ -100,12 +116,13 @@ def test_saved_rounds_round_trip_and_csv_export(tmp_path):
         "category",
         "level_1_hierarchy",
     ]
-    assert rows[0][-5:] == [
+    assert rows[0][-6:] == [
         "input_tokens",
         "output_tokens",
         "reasoning_tokens",
         "gpt_6_luna_cost_usd",
         "token_usage_json",
+        "forbidden_categories_json",
     ]
 
 

@@ -4,8 +4,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Vabanque Animation Display</title>
-    <link rel="stylesheet" href="/static/display.css?v=37">
-    <script defer src="/static/display.js?v=28"></script>
+    <link rel="stylesheet" href="/static/display.css?v=39">
+    <script defer src="/static/display.js?v=30"></script>
   </head>
   <body class="animation-display" data-display="animation">
     <button
@@ -43,8 +43,14 @@
           </div>
         </div>
         <div id="question-board" class="question-board hidden"></div>
+        <section id="final-screen" class="final-screen hidden">
+          <h1 id="final-title">FINAL</h1>
+          <h1 id="final-category"></h1>
+        </section>
         <article id="selected-question" class="selected-question hidden">
           <div id="premia-title" class="premia-title hidden">PREMIA!</div>
+          <div id="selected-category" class="selected-category"></div>
+          <div id="selected-label" class="selected-label"></div>
           <div id="question-text" class="question-copy hidden"></div>
         </article>
       </section>

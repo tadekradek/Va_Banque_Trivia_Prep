@@ -79,7 +79,14 @@
   After Question 5/5 responds, the user can save the final category and five
   clue/answer JSON records in level-specific columns in
   `data/databases/vabanque_saved_categories.sqlite3`; each save updates
-  `data/vabanque_saved_categories.csv` in the same operation. The Question
+  `data/vabanque_saved_categories.csv` in the same operation. The shared save
+  boundary stores the deepest category name from any `>`-separated hierarchy,
+  per-request token usage, aggregate input/output/reasoning token totals, and
+  the supported GPT-6 Luna API cost. Manual, automatic, batch, and full-round
+  saves include the usage records for that category. V2 category comparisons
+  also persist each matched saved category, its similarity score, and the
+  answers marked as forbidden in the SQLite record and CSV export.
+  The Question
   graph expander renders the category, tweaker, answer-type groups and draws,
   and five generated questions only after “Generate question flow” is clicked.
   Beneath the graph, aggregate token usage reports recorded input, output,
@@ -101,7 +108,8 @@
   container; “Clear generator” is directly below it, and automatic completion
   keeps the manual output expanders closed. The final sidebar “Saved Category
   Inventory” expander presents a button for each saved category; each button
-  opens a detail dialog with its hierarchy and five clue/answer pairs.
+  opens a detail dialog with its hierarchy, forbidden-category matches and
+  answers, and five clue/answer pairs.
 - Engines → Vabanque Engine v2 reads the 1,876 category-distribution records
   from `data/databases/vabanque_answer_class_distributions.sqlite3`. Its
   explicit importer validates the source hierarchy against the V1 domain CSV
@@ -154,9 +162,18 @@
   unclassified answer types rather than silently assigning them. Clear
   generator clears only the V2 in-progress session data, preserving the
   static type database and prompt/context histories. After Question 5/5
-  finishes, users can save the five clue/answer pairs under the leaf category
-  name in the shared V1 saved-category SQLite database and CSV export, or
-  generate the horizontal question graph on demand. The V2 graph omits the V1
+  finishes, the manual question flow compares the category with saved-category
+  history before sending it to agents. Matches at similarity 0.6 or higher are
+  shown with their answers; those answers are added after `Unikaj` in each
+  agent message. Automatic population uses the same check, including for each
+  category generated in a full round. The lookup reads answers from the shared
+  saved-category inventory; because it stores only the leaf name and Level-1
+  root, historical comparison paths are reconstructed from those two fields.
+  Users can save the five clue/answer
+  pairs under the leaf category name in the shared V1 saved-category SQLite
+  database and CSV export; the shared save boundary applies this name
+  consistently to all save flows. Users can also generate the horizontal
+  question graph on demand. The V2 graph omits the V1
   tweaker stage and includes each
   question's `Perspektywa` from its agent message alongside category, type,
   clue, and answer. Manual graph output includes accumulated input, output,
@@ -164,11 +181,15 @@
   V2 Automatic Population supports current, equal, default, or random Level-1
   weights and Level-2/3 descent probabilities defaulting to 100%. Automatic Population
   and batch generation parse each generated type response once, draw the types,
-  and proceed without validation retries. They run the five question agents
+  and proceed without validation retries. Automatic Population, batch
+  generation, and full rounds compare each deepest category name against the
+  shared saved-category inventory before generating questions, pass answers
+  from matches to the agents, and preserve the category paths, scores, and
+  answers with each saved category. They run the five question agents
   sequentially with independent calibration samples, save categories to the
-  shared inventory, and display their graph, token summary, warnings, and
-  processing time inside their own containers. Their run state remains
-  separate   from manual agent conversations. Generate Full Round runs six
+  shared inventory, and display their graph, token summary, forbidden matches,
+  warnings, and processing time inside their own containers. Their run state
+  remains separate from manual agent conversations. Generate Full Round runs six
   categories using distinct random Level-1 roots with per-slot Level-2/3
   probabilities and all-slot add/deduct controls, or six user-suggested titles
   enriched by the Custom Category GPT before using the same answer-type and
@@ -180,12 +201,13 @@
   clue/answer pairs before it is saved to the shared category inventory; a
   failed category remains eligible for retry. Save Round writes all six
   categories, their five clue/answer pairs, per-category token usage/totals,
-  and supported GPT-6 Luna cost estimates to
+  forbidden-category matches and answers, and supported GPT-6 Luna cost
+  estimates to
   `data/databases/vabanque_saved_rounds.sqlite3` and synchronizes
   `data/vabanque_saved_rounds.csv`. The save boundary normalizes compatible
   clue/answer objects to the shared question format. Engines → Saved Rounds
   inventory lists saved rounds and opens all six categories with their
-  questions and usage summaries. The page entry point is
+  questions, usage summaries, and per-category forbidden matches. The page entry point is
   `pages/vabanque_engine_v2.py`.
 - Chemical Elements Table imports the `elements_database.xlsx` workbook into
   `data/databases/elements_database.sqlite3` through its explicit importer.
@@ -205,7 +227,12 @@
   Anthropic Messages API (`ANTHROPIC_API_KEY`), mapping instructions to
   `system`, history turns to `messages`, and reasoning level to `thinking` and
   `output_config.effort`. `shared/openai_ui.py` shows Haiku or GPT controls
-  for the selected model and keeps hidden values for the other provider. Its current conversation is session-scoped;
+  for the selected model, including GPT-6 Luna's prompt-cache mode below the
+  output-token limit. Explicit is the default for other GPT components;
+  question-generation agents default to implicit. Explicit mode requires
+  cache-breakpoint markers, which are not inserted automatically; implicit
+  mode delegates cache-prefix selection to the API. Hidden values persist for
+  other models. Its current conversation is session-scoped;
   each submitted prompt and completed response is persisted for browsing and
   deletion in `.data/free_chat_prompts.json`.
 - Music Trivia queries its imported SQLite database and keeps answer matching
@@ -223,12 +250,19 @@
   `data/databases/vabanque_saved_rounds.sqlite3`. Both choices are projected
   into the same six-category, five-question game-state snapshot, including
   clues and host-only answers, so the board and gameplay remain unchanged.
-  Full-round category positions receive stable internal IDs distinct from
-  individual inventory IDs. Later rounds can use either source but require
-  categories not used in earlier rounds and retain round-qualified question
-  IDs.
-  At the start of rounds 1 and 2, the backend draws one hidden Premia cell
-  uniformly across columns and by the host-configured question-row weights.
+  The host configures and validates Round 1, Round 2, and Final before starting
+  play. Each stage can use saved categories or generate categories randomly,
+  from selected Level 1 roots, or from a customized full round; Round 2's
+  random and root-selected generation excludes the Level 1 roots used in
+  Round 1. Full-round category positions receive stable internal IDs distinct
+  from individual inventory IDs, and questions use round-qualified IDs.
+  Round 2 doubles board point values. Final uses one prepared category and a
+  probability-weighted question draw; eligible players with positive balances
+  enter wagers capped at their balance, then answer during a 30-second timer
+  before the host awards or deducts each wager.
+  Round 1 draws one hidden Premia cell. Round 2 draws two distinct cells in
+  sequence, sampling from the host-configured question-row weights and
+  normalizing over the cells remaining after each draw.
   The host selects the player and validated wager before revealing its clue;
   the designated player gets the normal answer interval plus the existing
   warning-sound interval, without opening buzzers. Resolving the wager atomically
@@ -252,7 +286,8 @@
   centralized state model and
   round-qualified question IDs; `commands.py` contains validated state
   transitions. Score changes are persisted with a current-game-only history;
-  the host can revert the latest score delta, and question awards use the
+  the host can revert the latest score delta, while Final wager setup keeps an
+  undo history for wager edits and save/lock actions. Question awards use the
   selected clue's value. Award and deduct controls are available for every
   player throughout an active game. Scoreboard columns remain in configured
   player order; only the answering player's column runs the
@@ -261,8 +296,9 @@
   by the Animation Display. That display uses selected category names on its
   board and intro, then mirrors only the host-selected clue, expanding it from
   its board cell without changing game state. Premia instead expands and rotates
-  the selected cell into a branded PREMIA! screen, then fades to the clue on
-  host command; the selected player's scoreboard timer and brief volunteer
+  the selected cell into a branded PREMIA! screen without category or point
+  headers, then fades to the clue alone on host command; the selected player's
+  scoreboard timer and brief volunteer
   highlight start with the Premia response window. Existing three player slots
   are presented as teams and existing buzzer timing is preserved. The host
   controller plays the bundled Premia entrance audio when the hidden cell is

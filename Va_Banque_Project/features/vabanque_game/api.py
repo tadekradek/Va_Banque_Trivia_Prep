@@ -45,18 +45,26 @@ def _websocket_safe_state(state: dict[str, Any]) -> dict[str, Any]:
         selected_question.pop("question_text", None)
         safe_state["selected_question"] = selected_question
 
-    categories = safe_state.get("quiz_categories")
-    if isinstance(categories, list):
-        safe_state["quiz_categories"] = [
-            {
-                key: value
-                for key, value in category.items()
-                if key != "questions"
-            }
-            if isinstance(category, dict)
-            else category
-            for category in categories
-        ]
+    for key in ("quiz_categories", "round_2_categories"):
+        categories = safe_state.get(key)
+        if isinstance(categories, list):
+            safe_state[key] = [
+                {
+                    field: value
+                    for field, value in category.items()
+                    if field != "questions"
+                }
+                if isinstance(category, dict)
+                else category
+                for category in categories
+            ]
+    final_category = safe_state.get("final_category")
+    if isinstance(final_category, dict):
+        safe_state["final_category"] = {
+            key: value
+            for key, value in final_category.items()
+            if key != "questions"
+        }
     return safe_state
 
 

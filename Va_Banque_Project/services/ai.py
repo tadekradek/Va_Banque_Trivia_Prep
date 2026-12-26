@@ -11,6 +11,7 @@ from openai.types.responses import Response, ResponseInputParam, ToolParam
 
 AI_API_ERRORS = (OpenAIAPIError, anthropic.APIError)
 GPT_6_LUNA_MODEL = "gpt-6-luna"
+PromptCacheMode = Literal["explicit", "implicit"]
 _GPT_6_LUNA_LONG_CONTEXT_THRESHOLD = 272_000
 _GPT_6_LUNA_PRICES_PER_MILLION_TOKENS = {
     "short": {
@@ -144,6 +145,7 @@ def create_response(
     verbosity: Literal["low", "medium", "high"] = "low",
     tools: Iterable[ToolParam] | None = None,
     thinking_enabled: bool = False,
+    prompt_cache_mode: PromptCacheMode = "explicit",
 ) -> Response | AnthropicResponse:
     """Send one request to OpenAI or Anthropic, chosen by the model name.
 
@@ -164,24 +166,19 @@ def create_response(
         )
 
     client = OpenAI(api_key=api_key)
-    if tools is None:
-        return client.responses.create(
-            model=model,
-            instructions=instructions,
-            input=input,
-            max_output_tokens=max_output_tokens,
-            reasoning={"effort": reasoning_effort},
-            text={"verbosity": verbosity},
-        )
-    return client.responses.create(
-        model=model,
-        instructions=instructions,
-        input=input,
-        max_output_tokens=max_output_tokens,
-        reasoning={"effort": reasoning_effort},
-        text={"verbosity": verbosity},
-        tools=tools,
-    )
+    request: dict[str, Any] = {
+        "model": model,
+        "instructions": instructions,
+        "input": input,
+        "max_output_tokens": max_output_tokens,
+        "reasoning": {"effort": reasoning_effort},
+        "text": {"verbosity": verbosity},
+    }
+    if model == GPT_6_LUNA_MODEL:
+        request["prompt_cache_options"] = {"mode": prompt_cache_mode}
+    if tools is not None:
+        request["tools"] = tools
+    return client.responses.create(**request)
 
 
 def _create_anthropic_response(

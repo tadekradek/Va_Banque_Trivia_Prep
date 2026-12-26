@@ -5,6 +5,9 @@ from collections.abc import Callable
 
 import streamlit as st
 
+from features.vabanque_engine.forbidden_categories_ui import (
+    render_forbidden_categories,
+)
 from features.vabanque_engine_v2.saved_rounds import (
     SavedRoundRecord,
     TokenUsageSummary,
@@ -47,6 +50,12 @@ def _show_saved_round_record(record: SavedRoundRecord) -> None:
         st.caption(f"Level 1 hierarchy: {category.level_1_hierarchy}")
         if category.token_summary is not None:
             _render_usage_summary(category.token_summary)
+        render_forbidden_categories(
+            category.forbidden_categories,
+            title=(
+                f"Forbidden categories and answers for {category.category}"
+            ),
+        )
         for question_number, question in enumerate(
             category.questions,
             start=1,

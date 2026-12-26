@@ -691,12 +691,15 @@ def render_sound_player(
 ) -> None:
     event_id = game_state.sound_event_id
     sound_at = game_state.sound_at
-    premia_question_id = game_state.premia_question_id
+    premia_question_ids = game_state.premia_question_ids
     premia_button_selector = (
-        f".st-key-vabanque-question-{premia_question_id} button"
+        ", ".join(
+            f".st-key-vabanque-question-{question_id} button"
+            for question_id in premia_question_ids
+        )
         if (
             game_state.status == "active"
-            and premia_question_id is not None
+            and premia_question_ids
             and game_state.selected_question_id is None
         )
         else ""
@@ -711,8 +714,9 @@ def render_sound_player(
         const soundAt = {json.dumps(sound_at)};
         const isPremiaSound = {json.dumps(game_state.sound_kind == "premia")};
         const gameId = {json.dumps(game_state.game_id)};
-        const premiaQuestionId = {json.dumps(premia_question_id)};
-        const premiaPlaybackKey = JSON.stringify([gameId, premiaQuestionId]);
+        const selectedQuestionId = {json.dumps(game_state.selected_question_id)};
+        const premiaPlaybackKey = JSON.stringify([gameId, selectedQuestionId]);
+        const premiaQuestionIds = {json.dumps(premia_question_ids)};
         const premiaButtonSelector = {json.dumps(premia_button_selector)};
         const premiaSoundData = {json.dumps(premia_sound_data_uri)};
         let premiaAudio = pageWindow.__vabanquePremiaAudio;
@@ -758,16 +762,23 @@ def render_sound_player(
               ? target.closest(premiaButtonSelector)
               : null;
             if (!button || button.disabled) return;
+            const clickedQuestionId = premiaQuestionIds.find((questionId) =>
+              button.closest(".st-key-vabanque-question-" + questionId)
+            );
+            if (!clickedQuestionId) return;
+            const clickedPremiaPlaybackKey =
+              JSON.stringify([gameId, clickedQuestionId]);
             const existingPendingSound =
               pageWindow.__vabanquePremiaPendingSound;
             const currentSound = pageWindow.__vabanqueGameSound;
             if (
               existingPendingSound &&
-              existingPendingSound.premiaPlaybackKey === premiaPlaybackKey
+              existingPendingSound.premiaPlaybackKey ===
+                clickedPremiaPlaybackKey
             ) return;
             if (
               currentSound &&
-              currentSound.premiaPlaybackKey === premiaPlaybackKey &&
+              currentSound.premiaPlaybackKey === clickedPremiaPlaybackKey &&
               currentSound.played
             ) return;
             if (currentSound) {{
@@ -782,7 +793,7 @@ def render_sound_player(
               audio: premiaAudio,
               timeout: null,
               played: true,
-              premiaPlaybackKey: premiaPlaybackKey
+              premiaPlaybackKey: clickedPremiaPlaybackKey
             }};
             pageWindow.__vabanquePremiaPendingSound = pendingSound;
             pageWindow.__vabanqueGameSound = pendingSound;

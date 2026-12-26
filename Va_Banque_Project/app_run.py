@@ -115,7 +115,7 @@ def _run_application() -> int:
         except KeyboardInterrupt:
             return 0
         finally:
-            _stop_process(streamlit_process)
+            _stop_process(streamlit_process) 
     finally:
         _stop_process(api_process)
 

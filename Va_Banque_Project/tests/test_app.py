@@ -255,9 +255,12 @@ def test_free_chat_page_loads_with_blank_context_and_instructions():
     )
     assert [selectbox.label for selectbox in app.selectbox] == [
         "Model",
+        "Prompt cache options",
         "Reasoning effort",
+        "Text verbosity",
     ]
     assert app.selectbox[0].value == "gpt-6-luna"
+    assert app.selectbox[1].value == "explicit"
     assert next(
         number_input
         for number_input in app.number_input
@@ -265,6 +268,31 @@ def test_free_chat_page_loads_with_blank_context_and_instructions():
     ).value == 1200
     assert app.session_state["free_chat_instructions"] == ""
     assert app.session_state["free_chat_model_context"] == ""
+    next(
+        selectbox
+        for selectbox in app.selectbox
+        if selectbox.key == "free_chat_prompt_cache_mode"
+    ).set_value("implicit").run()
+    assert app.session_state["free_chat_kept_prompt_cache_mode"] == "implicit"
+    next(
+        selectbox
+        for selectbox in app.selectbox
+        if selectbox.key == "free_chat_model"
+    ).set_value("gpt-5.5").run()
+    assert not any(
+        selectbox.label == "Prompt cache options"
+        for selectbox in app.selectbox
+    )
+    next(
+        selectbox
+        for selectbox in app.selectbox
+        if selectbox.key == "free_chat_model"
+    ).set_value("gpt-6-luna").run()
+    assert next(
+        selectbox
+        for selectbox in app.selectbox
+        if selectbox.label == "Prompt cache options"
+    ).value == "implicit"
     assert any(
         expander.label == "Free Chat prompt history"
         for expander in app.sidebar.expander

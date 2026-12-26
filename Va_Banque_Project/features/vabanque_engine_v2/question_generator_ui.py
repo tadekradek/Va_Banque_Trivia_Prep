@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from uuid import uuid4
@@ -18,6 +19,16 @@ from features.vabanque_engine.context_history import (
     load_model_context_history,
 )
 from features.vabanque_engine.question_flow import parse_generated_question
+from features.vabanque_engine.saved_categories import (
+    ForbiddenCategoryRecord,
+    leaf_category_name,
+    normalize_forbidden_categories,
+)
+from features.vabanque_engine_v2.category_similarity import (
+    SimilarCategory,
+    find_similar_categories,
+    forbidden_answers_from_matches,
+)
 from features.vabanque_engine_v2.answer_types import (
     DrawnAnswerType,
     GeneratedAnswerTypeGroup,
@@ -57,6 +68,20 @@ _TYPE_GROUPS_KEY = f"{_SETTINGS_KEY_PREFIX}_type_groups"
 _TYPE_DRAWS_KEY = f"{_SETTINGS_KEY_PREFIX}_type_draws"
 _CATEGORY_BRIEF_KEY = f"{_SETTINGS_KEY_PREFIX}_category_brief"
 _AVOID_KEY = f"{_SETTINGS_KEY_PREFIX}_avoid"
+_FORBIDDEN_ANSWERS_KEY = f"{_SETTINGS_KEY_PREFIX}_forbidden_answers"
+_FORBIDDEN_CATEGORIES_KEY = (
+    f"{_SETTINGS_KEY_PREFIX}_forbidden_categories"
+)
+_PENDING_TYPES_KEY = f"{_SETTINGS_KEY_PREFIX}_pending_types"
+_SIMILARITY_CATEGORY_PATH_KEY = (
+    f"{_SETTINGS_KEY_PREFIX}_similarity_category_path"
+)
+_SIMILAR_CATEGORIES_KEY = f"{_SETTINGS_KEY_PREFIX}_similar_categories"
+_SIMILARITY_CHECKED_PATH_KEY = (
+    f"{_SETTINGS_KEY_PREFIX}_similarity_checked_path"
+)
+_SIMILARITY_ERROR_KEY = f"{_SETTINGS_KEY_PREFIX}_similarity_error"
+_SIMILARITY_EXPANDED_KEY = f"{_SETTINGS_KEY_PREFIX}_similarity_expanded"
 _CALIBRATIONS_KEY_PREFIX = f"{_SETTINGS_KEY_PREFIX}_calibrations"
 _PREVIOUS_QUESTIONS_KEY_PREFIX = f"{_SETTINGS_KEY_PREFIX}_previous_questions"
 _REPETITIONS_COMPLETED_KEY_PREFIX = (
@@ -82,6 +107,16 @@ _CONTEXT_VERSION_KEY_PREFIX = (
 _PROMPT_HISTORY_DIRECTORY = PROJECT_DIR / ".data"
 
 
+@dataclass(frozen=True)
+class PendingQuestionTypes:
+    category_context: AnswerTypePromptContext
+    main_category_id: str
+    groups: tuple[GeneratedAnswerTypeGroup, ...]
+    draws: tuple[DrawnAnswerType, ...]
+    category_brief: str
+    avoid: tuple[str, ...]
+
+
 def initialize_max_output_token_defaults(key_prefix: str) -> None:
     version_key = f"{key_prefix}_max_output_token_default_version"
     if st.session_state.get(version_key) == 1:
@@ -105,15 +140,17 @@ def send_types_to_question_generator(
     *,
     category_brief: str = "",
     avoid: tuple[str, ...] = (),
+    forbidden_answers: tuple[str, ...] = (),
+    forbidden_categories: tuple[ForbiddenCategoryRecord, ...] = (),
 ) -> None:
-    if not main_category_id.strip():
-        raise ValueError("A level-1 category ID is required.")
-    if not groups:
-        raise ValueError("Generate answer-type groups before sending types.")
-    if len(draws) != _AGENT_COUNT or any(
-        not isinstance(draw, DrawnAnswerType) for draw in draws
-    ):
-        raise ValueError("Exactly five answer types must be drawn.")
+    _validate_types_for_question_generator(
+        main_category_id,
+        groups,
+        draws,
+    )
+    forbidden_categories = normalize_forbidden_categories(
+        forbidden_categories
+    )
 
     sampled_ladders = tuple(
         sample_calibration_references(main_category_id)
@@ -125,6 +162,8 @@ def send_types_to_question_generator(
     st.session_state[_TYPE_DRAWS_KEY] = draws
     st.session_state[_CATEGORY_BRIEF_KEY] = category_brief
     st.session_state[_AVOID_KEY] = avoid
+    st.session_state[_FORBIDDEN_ANSWERS_KEY] = forbidden_answers
+    st.session_state[_FORBIDDEN_CATEGORIES_KEY] = forbidden_categories
     st.session_state[_SERIES_ID_KEY] = uuid4().hex
     st.session_state[_PREVIOUS_QUESTIONS_MODE_KEY] = st.session_state.get(
         _PREVIOUS_QUESTIONS_MODE_KEY,
@@ -155,17 +194,226 @@ def send_types_to_question_generator(
     st.session_state.pop(_ERROR_KEY, None)
 
 
-def clear_generator_state() -> None:
+def queue_types_for_question_generator(
+    category_context: AnswerTypePromptContext,
+    main_category_id: str,
+    groups: tuple[GeneratedAnswerTypeGroup, ...],
+    draws: tuple[DrawnAnswerType, ...],
+    *,
+    category_brief: str = "",
+    avoid: tuple[str, ...] = (),
+) -> None:
+    _validate_types_for_question_generator(
+        main_category_id,
+        groups,
+        draws,
+    )
+    clear_generator_state(clear_similarity=False)
+    st.session_state[_PENDING_TYPES_KEY] = PendingQuestionTypes(
+        category_context=category_context,
+        main_category_id=main_category_id,
+        groups=groups,
+        draws=draws,
+        category_brief=category_brief,
+        avoid=avoid,
+    )
+    st.session_state.pop(_SIMILARITY_ERROR_KEY, None)
+
+
+def set_similarity_category_path(
+    category_path: str,
+    *,
+    force_reload: bool = False,
+) -> None:
+    category_name = leaf_category_name(category_path)
+    if not category_name:
+        raise ValueError("A category path is required.")
+    if (
+        st.session_state.get(_SIMILARITY_CATEGORY_PATH_KEY) == category_name
+        and not force_reload
+    ):
+        return
+    st.session_state[_SIMILARITY_CATEGORY_PATH_KEY] = category_name
     for key in (
+        _SIMILAR_CATEGORIES_KEY,
+        _SIMILARITY_CHECKED_PATH_KEY,
+        _SIMILARITY_ERROR_KEY,
+        _FORBIDDEN_CATEGORIES_KEY,
+    ):
+        st.session_state.pop(key, None)
+    if force_reload:
+        st.session_state[_SIMILARITY_EXPANDED_KEY] = True
+    else:
+        st.session_state.pop(_SIMILARITY_EXPANDED_KEY, None)
+
+
+def collect_token_usage_records() -> tuple[dict[str, object], ...]:
+    usage_records: list[dict[str, object]] = []
+    for question_number in range(1, _AGENT_COUNT + 1):
+        messages = st.session_state.get(
+            f"{_agent_key_prefix(question_number)}_messages",
+            (),
+        )
+        if not isinstance(messages, (list, tuple)):
+            continue
+        usage_records.extend(
+            message["usage"]
+            for message in messages
+            if isinstance(message, dict)
+            and isinstance(message.get("usage"), dict)
+        )
+    return tuple(usage_records)
+
+
+def collect_forbidden_categories() -> tuple[ForbiddenCategoryRecord, ...]:
+    records = st.session_state.get(_FORBIDDEN_CATEGORIES_KEY, ())
+    if not isinstance(records, (list, tuple)):
+        raise ValueError("Saved forbidden-category state is invalid.")
+    if any(
+        not isinstance(record, ForbiddenCategoryRecord)
+        for record in records
+    ):
+        raise ValueError("Saved forbidden-category state is invalid.")
+    return tuple(records)
+
+
+def render_forbidden_answer_step() -> None:
+    category_name = st.session_state.get(_SIMILARITY_CATEGORY_PATH_KEY)
+    if not isinstance(category_name, str) or not category_name.strip():
+        return
+    pending = st.session_state.get(_PENDING_TYPES_KEY)
+
+    with st.expander(
+        "Add Forbidden Questions",
+        expanded=bool(st.session_state.get(_SIMILARITY_EXPANDED_KEY, False)),
+    ):
+        st.button(
+            f'Porównaj Kategorię "{category_name}" '
+            "z istniejącą bazą danych",
+            key=f"{_SETTINGS_KEY_PREFIX}_compare_saved_categories",
+            use_container_width=True,
+            on_click=_compare_saved_category,
+            args=(category_name,),
+        )
+
+        error = st.session_state.get(_SIMILARITY_ERROR_KEY)
+        if error:
+            st.error(error)
+
+        checked_path = st.session_state.get(_SIMILARITY_CHECKED_PATH_KEY)
+        if checked_path != category_name:
+            return
+
+        matches = st.session_state.get(_SIMILAR_CATEGORIES_KEY, ())
+        if matches:
+            for match in matches:
+                with st.expander(
+                    f"{leaf_category_name(match.category_path)} · "
+                    f"{match.similarity:.3f}",
+                    expanded=False,
+                ):
+                    st.write("Odpowiedzi:")
+                    for answer in match.answers:
+                        st.markdown(f"- {answer}")
+        else:
+            st.info("Nie znaleziono podobnych kategorii.")
+
+        if not isinstance(pending, PendingQuestionTypes):
+            return
+        if st.button(
+            "Wyślij do agentów generujących pytania",
+            key=f"{_SETTINGS_KEY_PREFIX}_send_types_to_agents",
+            type="primary",
+            use_container_width=True,
+        ):
+            try:
+                send_types_to_question_generator(
+                    pending.category_context,
+                    pending.main_category_id,
+                    pending.groups,
+                    pending.draws,
+                    category_brief=pending.category_brief,
+                    avoid=pending.avoid,
+                    forbidden_answers=forbidden_answers_from_matches(
+                        matches,
+                    ),
+                    forbidden_categories=tuple(
+                        ForbiddenCategoryRecord(
+                            category_path=match.category_path,
+                            similarity=match.similarity,
+                            answers=match.answers,
+                        )
+                        for match in matches
+                    ),
+                )
+            except (OSError, sqlite3.Error, ValueError) as error:
+                st.error(
+                    "Types could not be sent to the question agents: "
+                    f"{error}"
+                )
+            else:
+                st.session_state.pop(_PENDING_TYPES_KEY, None)
+                st.session_state.pop(_SIMILAR_CATEGORIES_KEY, None)
+                st.session_state.pop(_SIMILARITY_CHECKED_PATH_KEY, None)
+                st.session_state.pop(_SIMILARITY_ERROR_KEY, None)
+                st.success("Types were sent to the question agents.")
+
+
+def _compare_saved_category(category_name: str) -> None:
+    st.session_state[_SIMILARITY_EXPANDED_KEY] = True
+    st.session_state.pop(_SIMILAR_CATEGORIES_KEY, None)
+    st.session_state.pop(_SIMILARITY_CHECKED_PATH_KEY, None)
+    st.session_state.pop(_FORBIDDEN_CATEGORIES_KEY, None)
+    try:
+        matches = find_similar_categories(category_name)
+    except (OSError, sqlite3.Error, ValueError) as error:
+        st.session_state[_SIMILARITY_ERROR_KEY] = (
+            f"Could not compare the category with saved history: {error}"
+        )
+    else:
+        st.session_state[_SIMILAR_CATEGORIES_KEY] = matches
+        st.session_state[_SIMILARITY_CHECKED_PATH_KEY] = category_name
+        st.session_state.pop(_SIMILARITY_ERROR_KEY, None)
+
+
+def _validate_types_for_question_generator(
+    main_category_id: str,
+    groups: tuple[GeneratedAnswerTypeGroup, ...],
+    draws: tuple[DrawnAnswerType, ...],
+) -> None:
+    if not main_category_id.strip():
+        raise ValueError("A level-1 category ID is required.")
+    if not groups:
+        raise ValueError("Generate answer-type groups before sending types.")
+    if len(draws) != _AGENT_COUNT or any(
+        not isinstance(draw, DrawnAnswerType) for draw in draws
+    ):
+        raise ValueError("Exactly five answer types must be drawn.")
+
+
+def clear_generator_state(*, clear_similarity: bool = True) -> None:
+    keys = (
         _CATEGORY_CONTEXT_KEY,
         _MAIN_CATEGORY_ID_KEY,
         _TYPE_GROUPS_KEY,
         _TYPE_DRAWS_KEY,
         _CATEGORY_BRIEF_KEY,
         _AVOID_KEY,
+        _FORBIDDEN_ANSWERS_KEY,
+        _FORBIDDEN_CATEGORIES_KEY,
+        _PENDING_TYPES_KEY,
         _SERIES_ID_KEY,
         _ERROR_KEY,
-    ):
+    )
+    if clear_similarity:
+        keys += (
+            _SIMILARITY_CATEGORY_PATH_KEY,
+            _SIMILAR_CATEGORIES_KEY,
+            _SIMILARITY_CHECKED_PATH_KEY,
+            _SIMILARITY_ERROR_KEY,
+            _SIMILARITY_EXPANDED_KEY,
+        )
+    for key in keys:
         st.session_state.pop(key, None)
     for question_number in range(1, _AGENT_COUNT + 1):
         for key in (
@@ -223,6 +471,7 @@ def render() -> None:
             render_chat=lambda _: None,
             default_max_output_tokens=1500,
             default_anthropic_max_output_tokens=1500,
+            default_prompt_cache_mode="implicit",
             context_instructions_stacked=True,
             on_model_context_change=_remember_model_context,
             on_update_model_context=_update_model_context_version,
@@ -234,12 +483,16 @@ def render() -> None:
                 if system_prefix
                 else extra_instructions.strip()
             )
-        ai = read_ai_settings(_SETTINGS_KEY_PREFIX)
+        ai = read_ai_settings(
+            _SETTINGS_KEY_PREFIX,
+            default_prompt_cache_mode="implicit",
+        )
         settings = OpenAIChatSettings(
             model=model,
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
             verbosity=verbosity,
+            prompt_cache_mode=ai.prompt_cache_mode,
             instructions=system_prefix,
             context_message="",
             thinking_enabled=ai.thinking_enabled,
@@ -538,6 +791,10 @@ def _agent_message(question_number: int) -> str:
     )
     category_brief = st.session_state.get(_CATEGORY_BRIEF_KEY, "")
     avoid = st.session_state.get(_AVOID_KEY, ())
+    forbidden_answers = st.session_state.get(
+        _FORBIDDEN_ANSWERS_KEY,
+        (),
+    )
     return build_agent_message(
         question_number,
         generated_category=context.category_name,
@@ -547,6 +804,11 @@ def _agent_message(question_number: int) -> str:
             category_brief if isinstance(category_brief, str) else ""
         ),
         avoid=avoid if isinstance(avoid, (list, tuple)) else (),
+        forbidden_answers=(
+            forbidden_answers
+            if isinstance(forbidden_answers, (list, tuple))
+            else ()
+        ),
         perspective=draw.group_name,
         answer_type=draw.type,
         answer_shape=draw.answer_shape,

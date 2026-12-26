@@ -11,6 +11,7 @@ from streamlit.testing.v1 import AppTest
 
 from features.free_chat import ui as free_chat_ui
 from features.vabanque_engine.data import Domain
+from features.vabanque_engine.generation import GeneratedCategory
 from features.vabanque_engine import ui as v1_ui
 from features.vabanque_engine.context_history import load_model_context_history
 from features.vabanque_engine_v2 import (
@@ -19,6 +20,7 @@ from features.vabanque_engine_v2 import (
 from features.vabanque_engine_v2 import (
     calibration_ladders as v2_calibration_ladders,
 )
+from features.vabanque_engine_v2.category_similarity import SimilarCategory
 from features.vabanque_engine_v2 import custom_category as v2_custom_category
 from features.vabanque_engine_v2 import (
     custom_category_ui as v2_custom_category_ui,
@@ -708,6 +710,17 @@ def test_v2_type_answer_generator_uses_category_fields_and_context_history(
             "person 60%; place 40%",
         ),
     )
+    monkeypatch.setattr(
+        v2_question_generator_ui,
+        "find_similar_categories",
+        lambda _category_path: (
+            SimilarCategory(
+                "Root > Similar Child",
+                0.9,
+                ("Ada Lovelace",),
+            ),
+        ),
+    )
 
     response_text = (
         '{"analysis":"Osoby dominują w tej kategorii.",'
@@ -745,9 +758,23 @@ def test_v2_type_answer_generator_uses_category_fields_and_context_history(
 
     app = AppTest.from_string(
         """
-from features.vabanque_engine_v2.ui import render
+import streamlit as st
+from features.vabanque_engine_v2 import ui, question_generator_ui
 
-render()
+st.session_state[
+    f"{question_generator_ui._SETTINGS_KEY_PREFIX}_kept_prompt_cache_mode"
+] = "explicit"
+st.session_state[
+    f"{question_generator_ui._SETTINGS_KEY_PREFIX}_prompt_cache_mode"
+] = "explicit"
+
+ui.render()
+st.session_state["test_automatic_question_cache_mode"] = (
+    ui._automatic_question_settings("low").prompt_cache_mode
+)
+st.session_state["test_automatic_type_cache_mode"] = (
+    ui._automatic_type_settings("low").prompt_cache_mode
+)
 """
     ).run()
     assert not app.exception
@@ -769,6 +796,14 @@ render()
     assert app.session_state[
         f"{v2_question_generator_ui._SETTINGS_KEY_PREFIX}_max_tokens"
     ] == 1500
+    assert app.session_state[
+        f"{v2_question_generator_ui._SETTINGS_KEY_PREFIX}_kept_prompt_cache_mode"
+    ] == "implicit"
+    assert app.session_state[
+        f"{v2_ui._TYPE_ANSWER_SETTINGS_KEY_PREFIX}_kept_prompt_cache_mode"
+    ] == "explicit"
+    assert app.session_state["test_automatic_question_cache_mode"] == "implicit"
+    assert app.session_state["test_automatic_type_cache_mode"] == "explicit"
     assert any(
         subheader.value == "Question 1/5"
         for subheader in app.subheader
@@ -779,6 +814,25 @@ render()
         for button in app.button
         if button.key == "vabanque_engine_v2_generate_categories"
     ).click().run()
+    assert any(
+        button.label == "Porównaj kategorię z istniejącą bazą danych"
+        for button in app.button
+    )
+    next(
+        button
+        for button in app.button
+        if button.label == "Porównaj kategorię z istniejącą bazą danych"
+    ).click().run()
+    assert (
+        app.session_state[
+            v2_question_generator_ui._SIMILARITY_CHECKED_PATH_KEY
+        ]
+        == "Root > Child"
+    )
+    assert (
+        v2_question_generator_ui._PENDING_TYPES_KEY
+        not in app.session_state
+    )
     next(
         button
         for button in app.button
@@ -788,6 +842,12 @@ render()
     assert any(
         "successfully sent" in message.value
         for message in app.success
+    )
+    assert (
+        app.session_state[
+            v2_question_generator_ui._SIMILARITY_CHECKED_PATH_KEY
+        ]
+        == "Root > Child"
     )
 
     prompt_key = f"{v2_ui._TYPE_ANSWER_KEY_PREFIX}_input_draft"
@@ -879,6 +939,29 @@ render()
         if button.key == "vabanque_engine_v2_draw_and_send_types"
     ).click().run()
     assert not app.exception
+    assert (
+        v2_question_generator_ui._PENDING_TYPES_KEY
+        in app.session_state
+    )
+    assert (
+        v2_question_generator_ui._CATEGORY_CONTEXT_KEY
+        not in app.session_state
+    )
+    assert app.session_state.get(
+        v2_question_generator_ui._SIMILARITY_CATEGORY_PATH_KEY
+    ) == "Root > Child"
+    assert (
+        app.session_state.get(
+            v2_question_generator_ui._SIMILARITY_CHECKED_PATH_KEY
+        )
+        == "Root > Child"
+    )
+    next(
+        button
+        for button in app.button
+        if button.label == "Wyślij do agentów generujących pytania"
+    ).click().run()
+    assert not app.exception
     saved_types = v2_types_database.load_type_database_entry(
         "ROOT",
         v2_ui._TYPE_DATABASE_PATH,
@@ -899,6 +982,7 @@ render()
     assert "Wylosowany poziom: 2" in question_prompt
     assert "Opis kategorii: Osoby związane z kategorią." in question_prompt
     assert "Unikaj: zbyt niszowe postacie; niejednoznaczne fakty" in question_prompt
+    assert "Zakazane odpowiedzi: Ada Lovelace" in question_prompt
     assert "Kształt odpowiedzi: nazwisko lub pełne imię i nazwisko" in question_prompt
     assert model_requests[-1]["input"] == [
         {"role": "user", "content": "Default V2 type-answer context"},
@@ -1127,6 +1211,7 @@ def test_v2_question_message_omits_empty_lines_and_limits_previous_details():
     assert "każdy dorosły Polak" in first_message
     assert "Opis kategorii: A short category description." in first_message
     assert "Unikaj: niche facts; ambiguous answers" in first_message
+    assert "Zakazane odpowiedzi:" not in first_message
     assert "Kształt odpowiedzi: a person's full name" in first_message
     assert "Poprzednie Pytania:" not in first_message
     assert "Skala odniesienia" in first_message
@@ -1136,6 +1221,28 @@ def test_v2_question_message_omits_empty_lines_and_limits_previous_details():
     assert "Ada Lovelace" in second_message
     assert "Writers" in second_message
     assert "A full prior clue" not in second_message
+
+    forbidden_message = v2_question_generation.build_agent_message(
+        1,
+        generated_category="Child",
+        hierarchy="Root > Child",
+        selected_level=2,
+        category_brief="A short category description.",
+        avoid=("niche facts", "ambiguous answers"),
+        forbidden_answers=("Ada Lovelace", "Grace Hopper"),
+        perspective="People",
+        answer_type="Writers",
+        answer_shape="a person's full name",
+        calibration_ladders=(ladder,),
+    )
+    message_lines = forbidden_message.splitlines()
+    avoid_index = next(
+        index for index, line in enumerate(message_lines)
+        if line.startswith("Unikaj:")
+    )
+    assert message_lines[avoid_index + 1] == (
+        "Zakazane odpowiedzi: Ada Lovelace; Grace Hopper"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1264,6 +1371,113 @@ def test_v2_automatic_type_generation_includes_hierarchy_metadata(
     )
     assert pool.category_brief == "Description"
     assert pool.avoid == ("first", "second")
+
+
+def test_automatic_population_adds_saved_category_answers_to_agent_prompts(
+    monkeypatch,
+    tmp_path,
+):
+    group = v2_answer_types.GeneratedAnswerTypeGroup(
+        "People",
+        100,
+        (
+            v2_answer_types.GeneratedAnswerType(
+                "Writer",
+                "osoba",
+                100,
+                "full name",
+            ),
+        ),
+    )
+    draws = (
+        v2_answer_types.DrawnAnswerType(
+            "People",
+            "Writer",
+            "osoba",
+            "full name",
+        ),
+    ) * 5
+    prompts = []
+    similar_category = SimilarCategory(
+        "Root > Similar Leaf",
+        0.9,
+        ("Ada Lovelace",),
+    )
+    monkeypatch.setattr(
+        v2_automatic_population,
+        "find_similar_categories",
+        lambda _category_path: (similar_category,),
+    )
+    monkeypatch.setattr(
+        v2_automatic_population,
+        "_generate_answer_type_groups",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            groups=(group,),
+            category_brief="A short brief.",
+            avoid=("niche facts",),
+        ),
+    )
+    monkeypatch.setattr(
+        v2_automatic_population,
+        "save_type_database_entry",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            groups=(group,),
+            category_brief="A short brief.",
+            avoid=("niche facts",),
+        ),
+    )
+    monkeypatch.setattr(
+        v2_automatic_population,
+        "draw_answer_types",
+        lambda *_args: draws,
+    )
+    monkeypatch.setattr(
+        v2_automatic_population,
+        "sample_calibration_references",
+        lambda *_args: (),
+    )
+
+    def fake_run_chat_request(**kwargs):
+        prompts.append(kwargs["prompt"])
+        return '{"clue":"A clue","answer":"An answer"}'
+
+    monkeypatch.setattr(
+        v2_automatic_population,
+        "_run_chat_request",
+        fake_run_chat_request,
+    )
+    monkeypatch.setattr(v2_automatic_population, "_log_question", Mock())
+
+    result = v2_automatic_population.run_automatic_population(
+        domains=(Domain("ROOT", None, "Root", "Root", 1, 1),),
+        level1_weights={"ROOT": 1.0},
+        level2_probability=1.0,
+        level3_probability=1.0,
+        type_settings=SimpleNamespace(),
+        question_settings=SimpleNamespace(
+            instructions="Question system context",
+        ),
+        previous_questions_mode="answers_only",
+        type_prompt_history_path=tmp_path / "type_history.json",
+        question_prompt_history_directory=tmp_path,
+        type_api_key="test-key",
+        question_api_key="test-key",
+        set_step=Mock(),
+        category_context=v2_data.AnswerTypePromptContext(
+            "LEAF",
+            "Root > Child > Leaf",
+            "open",
+            "person 100%",
+        ),
+        save_to_category_inventory=False,
+    )
+
+    assert result.record_id is None
+    assert len(prompts) == 5
+    assert all(
+        "Unikaj: niche facts\nZakazane odpowiedzi: Ada Lovelace" in prompt
+        for prompt in prompts
+    )
 
 
 @pytest.mark.parametrize(
@@ -1514,7 +1728,108 @@ def test_v2_type_database_loads_legacy_records_without_new_metadata(tmp_path):
     assert entry.groups[0].types[0].answer_shape == ""
 
 
-def test_v2_legacy_saved_types_can_still_be_drawn_and_sent(
+def test_v2_forbidden_answer_step_reloads_after_clear_generator(
+    monkeypatch,
+):
+    roots = (
+        Domain("ROOT1", None, "Root One", "Root One", 1, 1),
+        Domain("ROOT2", None, "Root Two", "Root Two", 1, 1),
+    )
+    generated_categories = iter(
+        (GeneratedCategory(roots[0]), GeneratedCategory(roots[1]))
+    )
+    comparison_paths = []
+
+    monkeypatch.setattr(v2_ui, "load_domains", lambda: roots)
+    monkeypatch.setattr(
+        v2_ui,
+        "generate_categories",
+        lambda *_args, **_kwargs: (next(generated_categories),),
+    )
+    monkeypatch.setattr(
+        v2_ui,
+        "load_answer_type_prompt_context",
+        lambda domain_id: v2_data.AnswerTypePromptContext(
+            domain_id,
+            (
+                "Root One > Biology"
+                if domain_id == "ROOT1"
+                else "Root Two > Geology"
+            ),
+            "well-known",
+            "person 100%",
+        ),
+    )
+    monkeypatch.setattr(
+        v2_question_generator_ui,
+        "find_similar_categories",
+        lambda category_path: comparison_paths.append(category_path) or (),
+    )
+    app = AppTest.from_string(
+        """
+from features.vabanque_engine_v2.ui import render
+
+render()
+"""
+    ).run()
+    assert not app.exception
+
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_v2_generate_categories"
+    ).click().run()
+    assert (
+        app.session_state[
+            v2_question_generator_ui._SIMILARITY_CATEGORY_PATH_KEY
+        ]
+        == "Root One > Biology"
+    )
+    assert any(
+        expander.label == "Dodaj Zakazane Pytania"
+        for expander in app.expander
+    )
+
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_v2_clear_generator"
+    ).click().run()
+    assert (
+        v2_question_generator_ui._SIMILARITY_CATEGORY_PATH_KEY
+        not in app.session_state
+    )
+    assert not any(
+        expander.label == "Dodaj Zakazane Pytania"
+        for expander in app.expander
+    )
+
+    next(
+        button
+        for button in app.button
+        if button.key == "vabanque_engine_v2_generate_categories"
+    ).click().run()
+    assert (
+        app.session_state[
+            v2_question_generator_ui._SIMILARITY_CATEGORY_PATH_KEY
+        ]
+        == "Root Two > Geology"
+    )
+    next(
+        button
+        for button in app.button
+        if button.label == "Porównaj kategorię z istniejącą bazą danych"
+    ).click().run()
+    assert comparison_paths == ["Root Two > Geology"]
+    assert (
+        app.session_state[
+            v2_question_generator_ui._SIMILARITY_CHECKED_PATH_KEY
+        ]
+        == "Root Two > Geology"
+    )
+
+
+def test_v2_legacy_saved_types_can_be_queued_for_comparison(
     monkeypatch,
     tmp_path,
 ):
@@ -1533,11 +1848,6 @@ def test_v2_legacy_saved_types_can_still_be_drawn_and_sent(
         database_path,
     )
     monkeypatch.setattr(v2_ui, "_TYPE_DATABASE_PATH", database_path)
-    monkeypatch.setattr(
-        v2_ui,
-        "send_types_to_question_generator",
-        Mock(),
-    )
     app = AppTest.from_string(
         """
 from features.vabanque_engine_v2.data import AnswerTypePromptContext
@@ -1554,6 +1864,10 @@ ui._draw_and_send_types()
     assert not app.exception
     assert v2_ui._TYPE_ANSWER_ERROR_KEY not in app.session_state
     assert len(app.session_state[v2_ui._TYPE_ANSWER_DRAWS_KEY]) == 5
+    assert (
+        v2_question_generator_ui._PENDING_TYPES_KEY
+        in app.session_state
+    )
 
 
 def test_v2_new_category_discards_previous_question_state(monkeypatch):
@@ -1748,6 +2062,10 @@ question_ui.render()
     assert len(model_requests) == 2
     assert all(
         request["instructions"] == "Default V2 question-generator context"
+        for request in model_requests
+    )
+    assert all(
+        request["prompt_cache_mode"] == "implicit"
         for request in model_requests
     )
     request = model_requests[0]

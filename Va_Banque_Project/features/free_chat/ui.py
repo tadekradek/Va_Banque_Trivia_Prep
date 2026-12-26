@@ -21,6 +21,7 @@ from services.ai import (
     AI_API_ERRORS,
     api_key_env_name,
     create_response,
+    PromptCacheMode,
     response_statistics,
 )
 from shared.config import DEFAULT_HISTORY_TURNS, DEFAULT_MAX_OUTPUT_TOKENS, PROJECT_DIR
@@ -44,6 +45,7 @@ class OpenAIChatSettings:
     context_message: str
     thinking_enabled: bool = False
     history_turns: int = DEFAULT_HISTORY_TURNS
+    prompt_cache_mode: PromptCacheMode = "explicit"
 
 
 @st.dialog("Saved prompt", width="large", dismissible=True)
@@ -302,6 +304,7 @@ def render(
         ai = read_ai_settings(key_prefix)
         thinking_enabled = ai.thinking_enabled
         history_turns = ai.history_turns
+        prompt_cache_mode = ai.prompt_cache_mode
     else:
         model = settings.model
         max_tokens = settings.max_output_tokens
@@ -311,6 +314,7 @@ def render(
         context_message = settings.context_message
         thinking_enabled = settings.thinking_enabled
         history_turns = settings.history_turns
+        prompt_cache_mode = settings.prompt_cache_mode
         question = render_chat(max_tokens)
         if st.session_state.pop(
             f"{key_prefix}_send_to_next_pending",
@@ -363,6 +367,7 @@ def render(
                 reasoning_effort=reasoning_effort,
                 verbosity=verbosity,
                 thinking_enabled=thinking_enabled,
+                prompt_cache_mode=prompt_cache_mode,
             )
         except AI_API_ERRORS as error:
             st.session_state[f"{key_prefix}_error"] = (
